@@ -13,8 +13,13 @@ function out = seal_runQuickSourceImaging(packagePath, varargin)
 %   Optional name-value pairs:
 %     Algorithm      - default 'MNE'
 %     Parameters     - struct of algorithm parameters
-%     NoiseStrategy  - 'brainstorm' (default), 'identity', 'baseline',
-%                      'data_cov', 'precomputed', or 'pass_through'
+%     ExecutionPolicy - canonical (default), legacy_quick, legacy_batch,
+%                       or a scalar execution-policy struct
+%     NoiseStrategy  - optional policy override: 'brainstorm', 'identity',
+%                      'baseline', 'data_cov', 'precomputed',
+%                      'pass_through', or 'unwhitened'
+%     TrialMode      - optional policy override: 'independent',
+%                      'concatenate', or 'reject'
 %     SaveDir        - output folder; default is the package folder
 %     OpenFigure     - true/false; default true
 %     ResultPrefix   - output filename prefix; default package basename
@@ -63,10 +68,9 @@ if ~isfolder(opts.SaveDir)
     mkdir(opts.SaveDir);
 end
 
-[data, leadfield, quickData.NoiseCovariance] = alignDataAndLeadfield( ...
-    data, leadfield, quickData.NoiseCovariance);
+[data, leadfield] = alignDataAndLeadfield(data, leadfield);
 
-[nChannels, nTimes, nTrials, allData] = reshapeDataForRun(data);
+[nChannels, ~, ~] = reshapeDataForRun(data);
 [nOrientations, nSources] = inferOrientationCount(leadfield, cortex);
 
 if size(leadfield, 1) ~= nChannels
@@ -81,34 +85,44 @@ if nSources ~= size(cortex.Vertices, 1)
         nSources, size(cortex.Vertices, 1));
 end
 
-[W, R, whiteningInfo] = computeQuickWhitener(allData, opts.NoiseStrategy, ...
-    quickData.NoiseCovariance);
-leadfieldW = W * leadfield;
-
-sourceEstimate = zeros(nSources, nTimes, nTrials);
-algorithmInfo = cell(1, nTrials);
-for iTrial = 1:nTrials
-    if nTrials == 1
-        trialData = data;
-    else
-        trialData = data(:, :, iTrial);
-    end
-
-    trialDataW = W * trialData;
-    [rawSource, algorithmInfo{iTrial}] = runQuickAlgorithm( ...
-        algorithm, trialDataW, leadfieldW, cortex, R, nOrientations, ...
-        parameters, opts, quickData.DepthLeadfield);
-    sourceEstimate(:, :, iTrial) = collapseOrientations(rawSource, nOrientations, nSources);
+context = struct();
+context.Data = data;
+context.Leadfield = leadfield;
+context.SourceSpaceInfo = cortex;
+context.NoiseCovariance = quickData.NoiseCovariance;
+context.NoiseObservationMatrix = eye(nChannels);
+context.NumOrientations = nOrientations;
+context.DepthWeightExp = opts.DepthWeightExp;
+context.DepthWeightLimit = 10;
+context.DepthLeadfield = quickData.DepthLeadfield;
+context.MicrostateMaps = [];
+context.CancelCheck = @() false;
+if ~isempty(quickData.Srate)
+    context.SamplingRate = quickData.Srate;
 end
 
-if nTrials == 1
-    sourceEstimate = sourceEstimate(:, :, 1);
-    algorithmInfo = algorithmInfo{1};
-end
+[context, parameterOverrides, adaptation] = seal_adaptLegacyAlgorithmInputs( ...
+    algorithm, context, parameters);
+requestedPolicy = buildQuickExecutionPolicy(opts);
+execution = seal_executeAlgorithmWithPolicy( ...
+    algorithm, context, parameterOverrides, requestedPolicy);
+executionSummary = seal_summarizeAlgorithmExecution( ...
+    execution.RunnerResult, ...
+    'ProjectionInfo', execution.ProjectionInfo, ...
+    'AdaptationInfo', adaptation);
+
+sourceEstimate = execution.SourceEstimate;
+whiteningInfo = execution.WhiteningInfo;
+algorithm = execution.AlgorithmID;
+resolvedParameters = execution.ResolvedParameters;
+outputMetadata = execution.OutputMetadata;
+algorithmInfo = executionSummary.SolverInfoSummary;
 
 displayVector = buildDisplayVector(sourceEstimate);
 quickSourceInfo = buildQuickSourceInfo(packagePath, algorithm, parameters, ...
-    quickData, whiteningInfo, nOrientations, size(sourceEstimate));
+    quickData, whiteningInfo, nOrientations, size(sourceEstimate), ...
+    resolvedParameters, outputMetadata, executionSummary, ...
+    execution.ExecutionPolicy, execution.ExecutionPolicyReport);
 resultPath = saveQuickResult(opts.SaveDir, opts.ResultPrefix, packagePath, ...
     algorithm, sourceEstimate, displayVector, cortex, quickSourceInfo, ...
     algorithmInfo);
@@ -129,7 +143,15 @@ out.DisplayVector = displayVector;
 out.ResultPath = resultPath;
 out.Algorithm = algorithm;
 out.Parameters = parameters;
+out.ResolvedParameters = resolvedParameters;
+out.OutputMetadata = outputMetadata;
+out.ExecutionSummary = executionSummary;
 out.WhiteningInfo = whiteningInfo;
+out.ExecutionPolicy = execution.ExecutionPolicy;
+out.ExecutionPolicyReport = execution.ExecutionPolicyReport;
+out.TrialMode = execution.TrialMode;
+out.TrialCount = execution.TrialCount;
+out.SolverInfo = execution.SolverInfo;
 out.Package = quickSourceInfo.Package;
 out.FigureHandles = figureHandles;
 end
@@ -138,7 +160,9 @@ function opts = defaultQuickOptions()
 opts = struct();
 opts.Algorithm = 'MNE';
 opts.Parameters = struct();
-opts.NoiseStrategy = 'brainstorm';
+opts.ExecutionPolicy = 'canonical';
+opts.NoiseStrategy = '';
+opts.TrialMode = '';
 opts.SaveDir = '';
 opts.OpenFigure = true;
 opts.ResultPrefix = '';
@@ -184,6 +208,11 @@ switch key
         name = 'Parameters';
     case {'noisestrategy', 'whitening', 'noisewhitening'}
         name = 'NoiseStrategy';
+    case {'executionpolicy', 'policy', 'executionprofile', ...
+            'compatibilityprofile'}
+        name = 'ExecutionPolicy';
+    case {'trialmode', 'trialpolicy'}
+        name = 'TrialMode';
     case {'savedir', 'outputdir', 'resultdir', 'resultfolder'}
         name = 'SaveDir';
     case {'openfigure', 'showfigure', 'plot', 'visualize'}
@@ -372,7 +401,7 @@ end
 names = fieldnames(s);
 lowerNames = cellfun(@lower, names, 'UniformOutput', false);
 for ii = 1:numel(aliases)
-    idx = find(strcmp(lowerNames, lower(char(aliases{ii}))), 1);
+    idx = find(strcmpi(names, char(aliases{ii})), 1);
     if ~isempty(idx)
         matchedName = names{idx};
         value = s.(matchedName);
@@ -386,7 +415,7 @@ for ii = 1:numel(aliases)
     if numel(alias) < 3
         continue;
     end
-    idx = find(cellfun(@(name) ~isempty(strfind(name, alias)), lowerNames), 1);
+    idx = find(cellfun(@(name) contains(name, alias), lowerNames), 1);
     if ~isempty(idx)
         matchedName = names{idx};
         value = s.(matchedName);
@@ -552,32 +581,19 @@ if isstruct(obj)
 end
 end
 
-function [data, leadfield, noiseCov] = alignDataAndLeadfield(data, leadfield, noiseCov)
+function [data, leadfield] = alignDataAndLeadfield(data, leadfield)
 nChannels = size(data, 1);
 if size(leadfield, 1) ~= nChannels && size(leadfield, 2) == nChannels
     leadfield = leadfield';
 end
-if ~isempty(noiseCov)
-    if size(noiseCov, 1) ~= size(noiseCov, 2)
-        warning('SEAL:QuickSource:InvalidNoiseCovariance', ...
-            'Noise covariance is not square and will be ignored.');
-        noiseCov = [];
-    elseif size(noiseCov, 1) ~= nChannels
-        warning('SEAL:QuickSource:NoiseCovarianceMismatch', ...
-            'Noise covariance size does not match data channels and will be ignored.');
-        noiseCov = [];
-    end
-end
 end
 
-function [nChannels, nTimes, nTrials, allData] = reshapeDataForRun(data)
+function [nChannels, nTimes, nTrials] = reshapeDataForRun(data)
 if ndims(data) == 3
     [nChannels, nTimes, nTrials] = size(data);
-    allData = reshape(data, nChannels, nTimes * nTrials);
 elseif ismatrix(data)
     [nChannels, nTimes] = size(data);
     nTrials = 1;
-    allData = data;
 else
     error('SEAL:QuickSource:InvalidDataDimension', ...
         'Data must be channels x time or channels x time x trials.');
@@ -622,225 +638,19 @@ for ii = 1:numel(specs)
 end
 end
 
-function [W, RWhite, info] = computeQuickWhitener(X, strategy, noiseCov)
-nChannels = size(X, 1);
-info = struct('strategy', strategy, 'baselineSamples', 0, ...
-    'condNumber', NaN, 'rankDeficient', false, 'source', '');
-strategy = lower(char(string(strategy)));
-
-switch strategy
-    case {'brainstorm', 'brainstorm_reg'}
-        if ~isempty(noiseCov)
-            [W, ~, rankNoise, condNumber] = brainstormRegWhitener(noiseCov, 0.1);
-            RWhite = eye(nChannels);
-            info.source = 'package_noise_cov_brainstorm_reg';
-            info.noiseReg = 0.1;
-            info.rankNoise = rankNoise;
-            info.rankDeficient = rankNoise < nChannels;
-            info.condNumber = condNumber;
-            return;
-        end
-        [W, RWhite, info] = baselineWhitener(X, info, 'brainstorm_fallback_baseline');
-
-    case 'precomputed'
-        if isempty(noiseCov)
-            W = eye(nChannels);
-            RWhite = eye(nChannels);
-            info.source = 'fallback_identity_no_precomputed_cov';
-            return;
-        end
-        [W, RWhite, info] = covarianceWhitener(noiseCov, info);
-        info.source = 'package_noise_cov';
-
-    case 'baseline'
-        [W, RWhite, info] = baselineWhitener(X, info, 'baseline');
-
-    case 'data_cov'
-        Xc = X - mean(X, 2);
-        covData = (Xc * Xc') / max(size(X, 2) - 1, 1);
-        [W, RWhite, info] = covarianceWhitener(covData, info);
-        info.source = 'data_cov';
-
-    case {'identity', 'none'}
-        W = eye(nChannels);
-        RWhite = eye(nChannels);
-        info.source = 'identity';
-
-    case 'pass_through'
-        W = eye(nChannels);
-        RWhite = [];
-        info.source = 'pass_through';
-
-    otherwise
-        warning('SEAL:QuickSource:UnknownNoiseStrategy', ...
-            'Unknown NoiseStrategy "%s"; using identity.', strategy);
-        W = eye(nChannels);
-        RWhite = eye(nChannels);
-        info.strategy = 'identity';
-        info.source = 'fallback_identity_unknown_strategy';
+function requestedPolicy = buildQuickExecutionPolicy(opts)
+requestedPolicy = opts.ExecutionPolicy;
+if isempty(requestedPolicy)
+    requestedPolicy = 'canonical';
 end
+[resolvedPolicy, ~] = seal_resolveExecutionPolicy(requestedPolicy);
+if ~isempty(opts.NoiseStrategy)
+    resolvedPolicy.NoiseStrategy = opts.NoiseStrategy;
 end
-
-function [W, RWhite, info] = baselineWhitener(X, info, sourceName)
-nChannels = size(X, 1);
-baselineLen = min(90, size(X, 2));
-info.baselineSamples = baselineLen;
-info.source = sourceName;
-if baselineLen < 2
-    W = eye(nChannels);
-    RWhite = eye(nChannels);
-    info.source = 'fallback_identity_short_baseline';
-    return;
+if ~isempty(opts.TrialMode)
+    resolvedPolicy.TrialMode = opts.TrialMode;
 end
-if baselineLen < nChannels
-    info.rankDeficient = true;
-end
-baseline = X(:, 1:baselineLen);
-baseline = baseline - mean(baseline, 2);
-covNoise = (baseline * baseline') / max(baselineLen - 1, 1);
-[W, RWhite, info] = covarianceWhitener(covNoise, info);
-end
-
-function [W, RWhite, info] = covarianceWhitener(covNoise, info)
-nChannels = size(covNoise, 1);
-covNoise = (double(covNoise) + double(covNoise)') / 2;
-[U, S] = svd(covNoise, 'econ');
-singularValues = diag(S);
-if isempty(singularValues) || ~isfinite(singularValues(1)) || singularValues(1) <= 0
-    W = eye(nChannels);
-    RWhite = eye(nChannels);
-    info.source = 'fallback_identity_invalid_cov';
-    return;
-end
-sMax = singularValues(1);
-rankTol = max(size(covNoise)) * eps(sMax);
-rankNoise = sum(singularValues > rankTol);
-lowerBound = sMax * 1e-6;
-singularValues(singularValues < lowerBound) = lowerBound;
-W = diag(1 ./ sqrt(singularValues)) * U';
-RWhite = eye(nChannels);
-info.rankNoise = rankNoise;
-info.rankDeficient = info.rankDeficient || rankNoise < nChannels;
-info.condNumber = sMax / singularValues(end);
-end
-
-function [W, covReg, rankNoise, condNumber] = brainstormRegWhitener(covNoise, noiseReg)
-covNoise = (double(covNoise) + double(covNoise)') / 2;
-[U, S] = svd(covNoise, 'econ');
-eigVals = diag(S);
-if isempty(eigVals) || eigVals(1) <= 0
-    error('SEAL:QuickSource:InvalidNoiseCovariance', ...
-        'Noise covariance has no positive eigenvalue.');
-end
-noiseStd = sqrt(eigVals);
-tol = length(noiseStd) * eps(single(noiseStd(1)));
-rankNoise = sum(noiseStd > tol);
-UKeep = U(:, 1:rankNoise);
-noiseStd = noiseStd(1:rankNoise);
-ridgeFactor = mean(eigVals) * noiseReg;
-covReg = UKeep * diag(noiseStd .^ 2) * UKeep' + ridgeFactor * eye(size(covNoise, 1));
-W = UKeep * diag(1 ./ sqrt(noiseStd .^ 2 + ridgeFactor)) * UKeep';
-regEig = eig((covReg + covReg') / 2);
-posEig = regEig(regEig > 0);
-condNumber = max(posEig) / min(posEig);
-end
-
-function [source, algorithmInfo] = runQuickAlgorithm(algorithm, X, L, cortex, R, ...
-    nOrientations, params, opts, depthLeadfield)
-algorithmInfo = struct();
-algorithm = char(string(algorithm));
-RForAlgorithm = R;
-if isempty(RForAlgorithm)
-    RForAlgorithm = eye(size(L, 1));
-end
-
-switch algorithm
-    case 'MNE'
-        if ~isfield(params, 'RegularizationParameter')
-            params.RegularizationParameter = 1 / 3;
-        end
-        if ~isfield(params, 'sourceCovariance') || isempty(params.sourceCovariance)
-            params.sourceCovariance = 'brainstorm_depth';
-        end
-        [source, algorithmInfo] = seal_MNE(X, L, ...
-            'RegularizationParameter', params.RegularizationParameter, ...
-            'SourceCovariance', params.sourceCovariance, ...
-            'DepthWeightExp', opts.DepthWeightExp, ...
-            'DepthWeightLimit', 10, ...
-            'DepthLeadfield', depthLeadfield, ...
-            'NoiseCovariance', RForAlgorithm, ...
-            'NumOrientations', nOrientations);
-
-    case 'sLORETA'
-        [source, algorithmInfo] = seal_sLORETA(X, L, ...
-            'RegularizationParameter', params.RegularizationParameter, ...
-            'NoiseCovariance', RForAlgorithm, ...
-            'NumOrientations', nOrientations);
-
-    case 'dSPM'
-        [source, algorithmInfo] = seal_dSPM(X, L, ...
-            'RegularizationParameter', params.RegularizationParameter, ...
-            'NoiseCovariance', RForAlgorithm, ...
-            'NumOrientations', nOrientations);
-
-    case 'LCMV'
-        [source, algorithmInfo] = seal_LCMV(X, L, ...
-            'Type', params.Type, ...
-            'RegularizationParameter', params.RegularizationParameter, ...
-            'ScalarBeamformer', toLogical(params.ScalarBeamformer), ...
-            'NoiseCovariance', RForAlgorithm, ...
-            'NumOrientations', nOrientations);
-
-    otherwise
-        [source, algorithmInfo] = runAlgorithmByConvention( ...
-            algorithm, X, L, cortex, RForAlgorithm, nOrientations, params);
-end
-end
-
-function [source, algorithmInfo] = runAlgorithmByConvention(algorithm, X, L, cortex, ...
-    R, nOrientations, params)
-functionName = algorithm;
-if exist(functionName, 'file') ~= 2
-    functionName = ['seal_' algorithm];
-end
-if exist(functionName, 'file') ~= 2
-    error('SEAL:QuickSource:UnknownAlgorithm', ...
-        'Algorithm "%s" was not found on the MATLAB path.', algorithm);
-end
-
-params.NoiseCovariance = R;
-params.NumOrientations = nOrientations;
-paramCell = structToNameValue(params);
-nInputs = abs(nargin(functionName));
-needsVertConn = any(strcmpi(functionName, {'seal_dMAP', 'seal_dSPN', 'seal_TS_Champagne'}));
-needsCortex = any(strcmpi(functionName, ...
-    {'seal_BESTIES', 'seal_SmoothChampagne', 'seal_IRES', 'seal_VSSI_Lp', 'seal_VSSI_GGD'}));
-if needsVertConn
-    if ~isfield(cortex, 'VertConn') || isempty(cortex.VertConn)
-        error('SEAL:QuickSource:MissingVertConn', ...
-            'Algorithm "%s" requires Cortex.VertConn.', algorithm);
-    end
-    thirdArg = cortex.VertConn;
-elseif needsCortex || nInputs >= 4
-    thirdArg = cortex;
-end
-
-if needsVertConn || needsCortex || nInputs >= 4
-    [source, algorithmInfo] = feval(functionName, X, L, thirdArg, paramCell{:});
-else
-    [source, algorithmInfo] = feval(functionName, X, L, paramCell{:});
-end
-end
-
-function cells = structToNameValue(s)
-skip = {'Algorithm', 'AlgorithmName', 'name', 'ResultFolderPath', 'srate'};
-names = fieldnames(s);
-names = setdiff(names, skip, 'stable');
-cells = cell(1, 2 * numel(names));
-for ii = 1:numel(names)
-    cells{2 * ii - 1} = names{ii};
-    cells{2 * ii} = s.(names{ii});
-end
+requestedPolicy = resolvedPolicy;
 end
 
 function value = toLogical(value)
@@ -854,26 +664,8 @@ end
 value = strcmpi(char(string(value)), 'true');
 end
 
-function result = collapseOrientations(source, nOrientations, nSources)
-if size(source, 1) == nSources
-    result = source;
-    return;
-end
-if nOrientations == 1
-    error('SEAL:QuickSource:UnexpectedSourceRows', ...
-        'Algorithm returned %d source rows; expected %d.', size(source, 1), nSources);
-end
-if size(source, 1) ~= nOrientations * nSources
-    error('SEAL:QuickSource:UnexpectedSourceRows', ...
-        'Algorithm returned %d source rows; expected %d or %d.', ...
-        size(source, 1), nSources, nOrientations * nSources);
-end
-result = reshape(source, nOrientations, [], size(source, 2));
-result = squeeze(sqrt(sum(result .^ 2, 1)));
-end
-
 function displayVector = buildDisplayVector(sourceEstimate)
-if ndims(sourceEstimate) == 2
+if ismatrix(sourceEstimate)
     flattened = sourceEstimate;
 else
     flattened = reshape(sourceEstimate, size(sourceEstimate, 1), []);
@@ -882,13 +674,20 @@ displayVector = sqrt(mean(abs(flattened) .^ 2, 2));
 end
 
 function info = buildQuickSourceInfo(packagePath, algorithm, parameters, quickData, ...
-    whiteningInfo, nOrientations, sourceSize)
+    whiteningInfo, nOrientations, sourceSize, resolvedParameters, ...
+    outputMetadata, executionSummary, executionPolicy, ...
+    executionPolicyReport)
 info = struct();
 info.Package = packagePath;
 info.CreatedDate = datetime('now');
 info.Algorithm = algorithm;
 info.Parameters = parameters;
+info.ResolvedParameters = resolvedParameters;
+info.OutputMetadata = outputMetadata;
+info.ExecutionSummary = executionSummary;
 info.NoiseWhitening = whiteningInfo;
+info.ExecutionPolicy = executionPolicy;
+info.ExecutionPolicyReport = executionPolicyReport;
 info.NumOrientations = nOrientations;
 info.SourceSize = sourceSize;
 info.Srate = quickData.Srate;
@@ -911,9 +710,9 @@ safeAlgorithm = regexprep(algorithm, '[^\w\-]', '_');
 fileName = sprintf('%s_%s_quick_source_%s.mat', baseName, safeAlgorithm, timestamp);
 resultPath = fullfile(saveDir, fileName);
 
-Cortex = cortex; %#ok<NASGU>
-QuickSourceInfo = quickSourceInfo; %#ok<NASGU>
-AlgorithmInfo = algorithmInfo; %#ok<NASGU>
+Cortex = cortex;
+QuickSourceInfo = quickSourceInfo;
+AlgorithmInfo = algorithmInfo;
 try
     save(resultPath, 'sourceEstimate', 'displayVector', 'Cortex', ...
         'QuickSourceInfo', 'AlgorithmInfo', '-mat');

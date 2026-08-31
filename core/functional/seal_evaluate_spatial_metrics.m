@@ -24,7 +24,7 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
 %
 %   Optional Name-Value Pair Inputs:
 %       'MetricsToCompute' (cell array of strings): Which metrics to compute.
-%           Options: {'DLE', 'SD', 'EMD', 'ROC_AUC', 'PR_AUC', 'F1',
+%           Options: {'DLE', 'Seed_DLE', 'SD', 'EMD', 'ROC_AUC', 'PR_AUC', 'F1',
 %                     'Precision', 'Recall', 'APrime', 'MSE'}.
 %           Default: {'DLE', 'SD', 'ROC_AUC', 'PR_AUC', 'F1'}.
 %       'DistanceType' (char/string): For DLE and SD. 'euclidean' (default), 'geodesic'.
@@ -43,9 +43,14 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
 %       'RepsROC' (integer): Number of repetitions for the auxiliary
 %                                     spatially balanced ROC. Default: 50.
 %       'OrderROC' (integer): Max neighbor order for its close field. Default: 6.
-%       'EMDLambda' (scalar): Entropic regularization for Sinkhorn. Default: 1.
-%       'EMDMaxIter' (integer): Max Sinkhorn iterations. Default: 500.
+%       'EMDLambda' (scalar): Entropic regularization in the same distance
+%                                     unit as the EMD cost matrix. Default: 1.
+%       'EMDMaxIter' (integer): Max Sinkhorn iterations. Default: 1000.
 %       'EMDTolerance' (scalar): Sinkhorn convergence tolerance. Default: 1e-5.
+%       'EMDSolverPolicy' (text): 'auto', 'exact', or 'sinkhorn'.
+%                                     Default: 'auto'.
+%       'EMDExactMaxSources' (integer): Largest exact LP problem allowed.
+%                                     Default: 200.
 %       'EMDMaxSources' (integer/Inf): Max strongest estimated sources used for
 %                                     EMD approximation. True active sources are
 %                                     always included. Default: 1000.
@@ -81,13 +86,22 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
 
     %% Input Parsing
     p = inputParser;
-    addRequired(p, 'estimated_source_activity', @(x) isnumeric(x) && isvector(x));
-    addRequired(p, 'true_active_indices', @(x) isnumeric(x) && isvector(x) && all(x > 0));   
-    addRequired(p, 'active_seedVox', @(x) isnumeric(x) && isvector(x) && all(x > 0))
+    addRequired(p, 'estimated_source_activity', ...
+        @(x) isnumeric(x) && isvector(x) && ...
+        all(isfinite(x(:))));
+    addRequired(p, 'true_active_indices', ...
+        @(x) isnumeric(x) && isreal(x) && isvector(x) && ...
+        all(isfinite(x(:))) && all(x(:) > 0) && ...
+        all(x(:) == fix(x(:))));
+    addRequired(p, 'active_seedVox', ...
+        @(x) isnumeric(x) && isreal(x) && isvector(x) && ...
+        all(isfinite(x(:))) && all(x(:) > 0) && ...
+        all(x(:) == fix(x(:))));
     addRequired(p, 'sourceSpaceInfo', @(x) isstruct(x));
     
     defaultMetrics = {'dle', 'sd', 'roc_auc', 'pr_auc', 'f1'};
-    validMetrics = {'dle', 'sd', 'emd', 'roc_auc', 'pr_auc', 'f1', 'precision', 'recall', 'aprime','mse'};
+    validMetrics = {'dle', 'seed_dle', 'seeddle', 'sd', 'emd', 'roc_auc', ...
+        'pr_auc', 'f1', 'precision', 'recall', 'aprime', 'mse'};
 
     addParameter(p, 'MetricsToCompute', defaultMetrics, @(x) (iscellstr(x) || ischar(x) || isstring(x)) && all(ismember(lower(cellstr(x)), validMetrics)) );
     addParameter(p, 'DistanceType', 'euclidean', @(x) ismember(lower(x), {'euclidean', 'geodesic'}));
@@ -96,12 +110,33 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
     addParameter(p, 'NumStepsPR', 100, @(x) isnumeric(x) && isscalar(x) && x > 1);
     addParameter(p, 'RepsROC', 50, @(x) isnumeric(x) && isscalar(x) && x >= 1);
     addParameter(p, 'OrderROC', 6, @(x) isnumeric(x) && isscalar(x) && x >= 0);
-    addParameter(p, 'EMDLambda', 1, @(x) isnumeric(x) && isscalar(x) && x > 0);
-    addParameter(p, 'EMDMaxIter', 500, @(x) isnumeric(x) && isscalar(x) && x >= 1);
-    addParameter(p, 'EMDTolerance', 1e-5, @(x) isnumeric(x) && isscalar(x) && x > 0);
-    addParameter(p, 'EMDMaxSources', 1000, @(x) isnumeric(x) && isscalar(x) && (isinf(x) || x >= 1));
-    addParameter(p, 'EMDCostMatrix', [], @(x) isempty(x) || (isnumeric(x) && ismatrix(x)));
-    addParameter(p, 'EMDTrueDistribution', [], @(x) isempty(x) || (isnumeric(x) && isvector(x)));
+    addParameter(p, 'EMDLambda', 1, ...
+        @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+        isfinite(x) && x > 0);
+    addParameter(p, 'EMDMaxIter', 1000, ...
+        @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+        isfinite(x) && x >= 1 && x == fix(x));
+    addParameter(p, 'EMDTolerance', 1e-5, ...
+        @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+        isfinite(x) && x > 0);
+    addParameter(p, 'EMDSolverPolicy', 'auto', ...
+        @(x) (ischar(x) || (isstring(x) && isscalar(x))) && ...
+        any(strcmpi(char(x), {'auto', 'exact', 'sinkhorn'})));
+    addParameter(p, 'EMDExactMaxSources', 200, ...
+        @(x) isnumeric(x) && isscalar(x) && isfinite(x) && ...
+        x >= 1 && x == fix(x));
+    addParameter(p, 'EMDMaxSources', 1000, ...
+        @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+        ((isinf(x) && x > 0) || ...
+         (isfinite(x) && x >= 1 && x == fix(x))));
+    addParameter(p, 'EMDCostMatrix', [], ...
+        @(x) isempty(x) || ...
+        (isnumeric(x) && isreal(x) && ismatrix(x) && ...
+         all(isfinite(x(:))) && all(x(:) >= 0)));
+    addParameter(p, 'EMDTrueDistribution', [], ...
+        @(x) isempty(x) || ...
+        (isnumeric(x) && isreal(x) && isvector(x) && ...
+         all(isfinite(x(:))) && all(x(:) >= 0)));
     addParameter(p, 'EstimatedSourceTimeSeries', [], @(x) isempty(x) || (isnumeric(x) && ismatrix(x)));
     addParameter(p, 'TrueSourceTimeSeries', [], @(x) isempty(x) || (isnumeric(x) && ismatrix(x)));
     addParameter(p, 'TemporalRoiIndices', [], @(x) isempty(x) || isnumeric(x) || iscell(x));
@@ -109,12 +144,18 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
     parse(p, estimated_source_activity, true_active_indices,  active_seedVox, sourceSpaceInfo, varargin{:});
 
     s_est_input = p.Results.estimated_source_activity(:);
-    true_active_idx_input = unique(p.Results.true_active_indices(:));
-    active_seedVox = unique(p.Results.active_seedVox(:));
+    true_active_idx_input = unique( ...
+        p.Results.true_active_indices(:), 'stable');
+    active_seedVox = unique(p.Results.active_seedVox(:), 'stable');
     
     srcInfo_main = p.Results.sourceSpaceInfo; % Renamed to avoid conflict in local functions
     
-    metricsToCompute = lower(cellstr(p.Results.MetricsToCompute)); % Ensure cell array of lowercase strings
+    metricsToCompute = lower(cellstr(p.Results.MetricsToCompute));
+    for metricIndex = 1:numel(metricsToCompute)
+        if strcmp(metricsToCompute{metricIndex}, 'seeddle')
+            metricsToCompute{metricIndex} = 'seed_dle';
+        end
+    end
 
     Results.ParamsUsed = p.Results;
     Results.MetricsComputed = metricsToCompute;
@@ -128,6 +169,9 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
     end
     if any(true_active_idx_input > Nsources)
         error('true_active_indices contains out-of-bounds indices.');
+    end
+    if any(active_seedVox > Nsources)
+        error('active_seedVox contains out-of-bounds indices.');
     end
     s_est_time = p.Results.EstimatedSourceTimeSeries;
     s_real_time = p.Results.TrueSourceTimeSeries;
@@ -145,8 +189,9 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
 %     s_est_abs_for_mag_metrics = s_est_abs_for_mag_metrics/max(s_est_abs_for_mag_metrics);
 
     % Resolve internal distance type for helper functions
-    distanceType_internal = p.Results.DistanceType;
-    if strcmpi(p.Results.DistanceType, 'geodesic')
+    distanceTypeRequested = lower(char(p.Results.DistanceType));
+    distanceType_internal = distanceTypeRequested;
+    if strcmp(distanceTypeRequested, 'geodesic')
         if isfield(srcInfo_main, 'GeodesicDistanceMatrix') && ~isempty(srcInfo_main.GeodesicDistanceMatrix)
             distanceType_internal = 'geodesic_matrix';
         elseif isfield(srcInfo_main, 'VertConn') && ~isempty(srcInfo_main.VertConn)
@@ -155,11 +200,16 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
             warning('seal_evaluate_spatial_metrics:GeodesicUnavailable', ...
                     '''geodesic'' DistanceType selected, but neither GeodesicDistanceMatrix nor VertConn provided. Defaulting to Euclidean for DLE/SD.');
             distanceType_internal = 'euclidean'; % Fallback
-            Results.ParamsUsed.DistanceTypeResolved = 'euclidean (fallback)';
         end
-         Results.ParamsUsed.DistanceTypeResolved = distanceType_internal;
+        if strcmp(distanceType_internal, 'euclidean')
+            Results.ParamsUsed.DistanceTypeResolved = ...
+                'euclidean_fallback';
+        else
+            Results.ParamsUsed.DistanceTypeResolved = ...
+                distanceType_internal;
+        end
     else
-         Results.ParamsUsed.DistanceTypeResolved = 'euclidean';
+        Results.ParamsUsed.DistanceTypeResolved = 'euclidean';
     end
 
     %% EMD
@@ -168,14 +218,29 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
             [emd_val, emd_details] = compute_emd_metric( ...
                 s_est_abs, true_active_idx_input, srcInfo_main, distanceType_internal, ...
                 p.Results.EMDLambda, p.Results.EMDMaxIter, p.Results.EMDTolerance, ...
-                p.Results.EMDMaxSources, p.Results.EMDCostMatrix, p.Results.EMDTrueDistribution);
+                p.Results.EMDMaxSources, p.Results.EMDCostMatrix, ...
+                p.Results.EMDTrueDistribution, ...
+                p.Results.EMDSolverPolicy, ...
+                p.Results.EMDExactMaxSources);
             Results.EMD = emd_val;
             Results.EMD_Details = emd_details;
         catch ME_emd
             warning('seal_evaluate_spatial_metrics:EMDFailed', ...
                 'EMD calculation failed: %s', ME_emd.message);
             Results.EMD = NaN;
-            Results.EMD_Details = struct();
+            Results.EMD_Details = struct( ...
+                'Status', 'failed', ...
+                'RequestedSolverPolicy', ...
+                    lower(char(p.Results.EMDSolverPolicy)), ...
+                'ExactMaxSources', ...
+                    double(p.Results.EMDExactMaxSources), ...
+                'RequestedMaxSources', ...
+                    double(p.Results.EMDMaxSources), ...
+                'Lambda', double(p.Results.EMDLambda), ...
+                'MaxIter', double(p.Results.EMDMaxIter), ...
+                'Tolerance', double(p.Results.EMDTolerance), ...
+                'ErrorIdentifier', ME_emd.identifier, ...
+                'ErrorMessage', ME_emd.message);
         end
     end
 
@@ -196,9 +261,15 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
                 end
                 [MSE,CORRall,CORRroi,CORRavg] = ESItemporalMetric(s_est_time,s_real_time,temporal_roi_indices);
                 Results.MSE_Values = MSE;
+                Results.NormalizedFrobeniusDistance = MSE;
                 Results.CORRall = CORRall;
                 Results.CORRroi = CORRroi;
                 Results.CORRavg = CORRavg;
+                Results.ParamTemporal_details = struct( ...
+                    'DistanceMethod', 'normalized_frobenius_distance', ...
+                    'MSE_ValuesIsLegacyAlias', true, ...
+                    'CorrelationMethod', ...
+                    'absolute_pearson_over_ground_truth_varying_rows');
             catch MSE_dle
                 warning('seal_evaluate_spatial_metrics:MSEFailed', 'MSE calculation failed: %s', MSE_dle.message);
                 Results.MSE_Values = NaN;
@@ -217,6 +288,12 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
                 Results.DLE_Values = dles;            
                 Results.MeanDLE = mean_dle;
                 Results.EstimatedPeakIndicesForDLE = peaks_idx;
+                detectedPartitions = isfinite(dles);
+                Results.DLEAllPartitionsDetected = all(detectedPartitions);
+                Results.DLEDetectedFraction = ...
+                    sum(detectedPartitions) / numel(detectedPartitions);
+                Results.DLEMissingTrueIndices = ...
+                    true_active_idx_input(~detectedPartitions);
             end
             if any(strcmpi('sd', metricsToCompute))
                 Results.SD = sd_val;
@@ -258,6 +335,41 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
         end
     end
 
+    %% Seed-based DLE
+    if any(strcmpi('seed_dle', metricsToCompute))
+        try
+            [seed_dles, mean_seed_dle, ~, seed_peaks_idx] = ...
+                compute_DLE_SD( ...
+                    active_seedVox, s_est_abs, ...
+                    srcInfo_main, distanceType_internal);
+            if isempty(seed_dles) || any(~isfinite(seed_dles))
+                % A missed seed must not disappear through omitnan; the
+                % observation-level SeedDLE is undefined unless every
+                % seed partition contains a reconstructed peak.
+                mean_seed_dle = NaN;
+            end
+            Results.SeedDLE_Values = seed_dles;
+            Results.MeanSeedDLE = mean_seed_dle;
+            Results.SeedDLEAllPartitionsDetected = ...
+                ~isempty(seed_dles) && all(isfinite(seed_dles));
+            Results.SeedDLEMissingSeedIndices = ...
+                active_seedVox(~isfinite(seed_dles));
+            Results.EstimatedPeakIndicesForSeedDLE = ...
+                seed_peaks_idx;
+        catch ME_seed_dle
+            warning('seal_evaluate_spatial_metrics:SeedDLEFailed', ...
+                'Seed-based DLE calculation failed: %s', ...
+                ME_seed_dle.message);
+            Results.SeedDLE_Values = ...
+                nan(numel(active_seedVox), 1);
+            Results.MeanSeedDLE = NaN;
+            Results.SeedDLEAllPartitionsDetected = false;
+            Results.SeedDLEMissingSeedIndices = active_seedVox;
+            Results.EstimatedPeakIndicesForSeedDLE = ...
+                nan(numel(active_seedVox), 1);
+        end
+    end
+
     %% PR AUC Calculation
     if any(strcmpi('pr_auc', metricsToCompute))
         try
@@ -265,6 +377,10 @@ function Results = seal_evaluate_spatial_metrics(estimated_source_activity, true
                 s_est_abs, true_active_idx_input, p.Results.NumStepsPR);
             Results.PR_AUC = pr_auc_val;
             Results.AveragePrecision = pr_auc_val;
+            Results.AveragePrecisionBaseline = ...
+                param_pr.PositivePrevalence;
+            Results.AveragePrecisionLift = ...
+                pr_auc_val / param_pr.PositivePrevalence;
             Results.PR_Curve = pr_curve_val;
             Results.ParamPR_details = param_pr;
         catch ME_pr
@@ -336,7 +452,11 @@ end
 
 %% --- Functions for Metrics ---
 
-function [emd_val, emd_details] = compute_emd_metric(s_est_abs, true_active_idx, srcInfo_local, distanceType_resolved, lambda, max_iter, tol, max_sources, cost_matrix_input, true_distribution_input)
+function [emd_val, emd_details] = compute_emd_metric( ...
+        s_est_abs, true_active_idx, srcInfo_local, ...
+        distanceType_resolved, lambda, max_iter, tol, ...
+        max_sources, cost_matrix_input, true_distribution_input, ...
+        solver_policy, exact_max_sources)
     Nsources_local = size(srcInfo_local.Vertices, 1);
 
     if isempty(true_distribution_input)
@@ -352,30 +472,102 @@ function [emd_val, emd_details] = compute_emd_metric(s_est_abs, true_active_idx,
         end
     end
 
-    [dist_est, dist_true, emd_source_idx, is_approx] = prepare_emd_distributions( ...
-        s_est_abs, true_distribution, max_sources);
-    cost_matrix = resolve_emd_cost_matrix( ...
+    [dist_est, dist_true, emd_source_idx, is_approx, ...
+        estimated_mass_retained, source_selection_method, ...
+        selection_details] = ...
+        prepare_emd_distributions( ...
+            s_est_abs, true_distribution, max_sources);
+    [cost_matrix, cost_matrix_method] = resolve_emd_cost_matrix( ...
         cost_matrix_input, srcInfo_local, distanceType_resolved, emd_source_idx, Nsources_local);
 
-    emd_val = calculate_emd_sinkhorn(dist_est, dist_true, cost_matrix, lambda, max_iter, tol);
+    [emd_val, transport_details] = calculate_emd_sinkhorn( ...
+        dist_est, dist_true, cost_matrix, lambda, max_iter, tol, ...
+        solver_policy, exact_max_sources);
     emd_details = struct();
+    emd_details.Status = 'ok';
+    if strcmp(transport_details.TransportMethod, ...
+            'debiased_sinkhorn_divergence') && ...
+            ~transport_details.SinkhornConverged
+        emd_details.Status = 'nonconverged';
+    end
     emd_details.SourceIndices = emd_source_idx;
     emd_details.NumSourcesUsed = numel(emd_source_idx);
+    emd_details.NumSourcesTotal = Nsources_local;
     emd_details.IsApproximate = is_approx;
+    emd_details.SourceSelectionMethod = ...
+        source_selection_method;
+    emd_details.EstimatedMassRetained = ...
+        estimated_mass_retained;
+    emd_details.TrueMassRetained = ...
+        selection_details.TrueMassRetained;
+    emd_details.NumEstimatedSourcesRequested = ...
+        selection_details.NumEstimatedSourcesRequested;
+    emd_details.NumEstimatedSourcesSelected = ...
+        selection_details.NumEstimatedSourcesSelected;
+    emd_details.NumTrueSupportSources = ...
+        selection_details.NumTrueSupportSources;
+    emd_details.NumSelectedTrueOverlap = ...
+        selection_details.NumSelectedTrueOverlap;
+    emd_details.CostMatrixMethod = cost_matrix_method;
     emd_details.RequestedMaxSources = max_sources;
     emd_details.DistanceTypeResolved = distanceType_resolved;
     emd_details.Lambda = lambda;
     emd_details.MaxIter = max_iter;
     emd_details.Tolerance = tol;
+    emd_details.TransportMethod = ...
+        transport_details.TransportMethod;
+    emd_details.ExactThreshold = ...
+        transport_details.ExactThreshold;
+    emd_details.LinprogAvailable = ...
+        transport_details.LinprogAvailable;
+    emd_details.ExactAttempted = ...
+        transport_details.ExactAttempted;
+    emd_details.ExactSucceeded = ...
+        transport_details.ExactSucceeded;
+    emd_details.ExactDecision = ...
+        transport_details.ExactDecision;
+    emd_details.ExactExitFlag = ...
+        transport_details.ExactExitFlag;
+    emd_details.ExactIterations = ...
+        transport_details.ExactIterations;
+    emd_details.ExactFallbackIdentifier = ...
+        transport_details.ExactFallbackIdentifier;
+    emd_details.ExactFallbackReason = ...
+        transport_details.ExactFallbackReason;
+    emd_details.SinkhornIterations = ...
+        transport_details.SinkhornIterations;
+    emd_details.SinkhornConverged = ...
+        transport_details.SinkhornConverged;
+    emd_details.SinkhornFinalUpdateResidual = ...
+        transport_details.SinkhornFinalUpdateResidual;
+    emd_details.SinkhornMarginalResidual = ...
+        transport_details.SinkhornMarginalResidual;
+    emd_details.SinkhornComponents = ...
+        transport_details.SinkhornComponents;
+    emd_details.RequestedSolverPolicy = ...
+        transport_details.RequestedSolverPolicy;
+    emd_details.ExactMaxSources = ...
+        transport_details.ExactThreshold;
+    emd_details.RegularizationApplied = ...
+        transport_details.RegularizationApplied;
+    emd_details.TransportDetails = transport_details;
 end
 
-function [dist_est, dist_true, source_idx, is_approx] = prepare_emd_distributions(s_est_abs, true_distribution, max_sources)
+function [dist_est, dist_true, source_idx, is_approx, ...
+        estimated_mass_retained, source_selection_method, ...
+        selection_details] = ...
+        prepare_emd_distributions( ...
+            s_est_abs, true_distribution, max_sources)
     s_est_abs = s_est_abs(:);
     true_distribution = true_distribution(:);
     Nsources_local = length(s_est_abs);
 
     if length(true_distribution) ~= Nsources_local
         error('Estimated and true EMD distributions must have the same length.');
+    end
+    if any(~isfinite(s_est_abs)) || ...
+            any(~isfinite(true_distribution))
+        error('EMD distributions must be finite.');
     end
     if any(s_est_abs < 0) || any(true_distribution < 0)
         error('EMD distributions must be nonnegative.');
@@ -387,33 +579,64 @@ function [dist_est, dist_true, source_idx, is_approx] = prepare_emd_distribution
         error('True EMD distribution has zero total mass.');
     end
 
+    true_support = find(true_distribution > 0);
     if isinf(max_sources) || Nsources_local <= max_sources
         source_idx = (1:Nsources_local)';
+        est_support = source_idx;
+        source_selection_method = 'all_sources';
     else
         est_scores = s_est_abs;
         est_scores(~isfinite(est_scores)) = 0;
-        [~, sorted_idx] = sort(est_scores, 'descend');
-        n_est_keep = min(floor(max_sources), Nsources_local);
+        % Sort by decreasing score and then increasing vertex index so ties
+        % are deterministic across repeated runs and MATLAB releases.
+        [~, sorted_idx] = sortrows( ...
+            [-est_scores, (1:Nsources_local)'], [1, 2]);
+        n_est_keep = min(max_sources, Nsources_local);
         est_support = sorted_idx(1:n_est_keep);
-        true_support = find(true_distribution > 0);
         source_idx = unique([true_support(:); est_support(:)]);
+        source_selection_method = ...
+            'estimated_topk_plus_truth_union';
     end
 
+    total_estimated_mass = sum(s_est_abs);
+    estimated_mass_retained = ...
+        sum(s_est_abs(source_idx)) / total_estimated_mass;
+    total_true_mass = sum(true_distribution);
+    true_mass_retained = ...
+        sum(true_distribution(source_idx)) / total_true_mass;
     dist_est = s_est_abs(source_idx);
     dist_true = true_distribution(source_idx);
     dist_est = dist_est / sum(dist_est);
     dist_true = dist_true / sum(dist_true);
     is_approx = numel(source_idx) < Nsources_local;
+
+    selection_details = struct();
+    selection_details.NumEstimatedSourcesRequested = ...
+        double(min(max_sources, Nsources_local));
+    selection_details.NumEstimatedSourcesSelected = ...
+        double(numel(est_support));
+    selection_details.NumTrueSupportSources = ...
+        double(numel(true_support));
+    selection_details.NumSelectedTrueOverlap = ...
+        double(numel(intersect(est_support, true_support)));
+    selection_details.EstimatedMassRetained = ...
+        double(estimated_mass_retained);
+    selection_details.TrueMassRetained = ...
+        double(true_mass_retained);
 end
 
-function cost_matrix = resolve_emd_cost_matrix(cost_matrix_input, srcInfo_local, distanceType_resolved, source_idx, Nsources_local)
+function [cost_matrix, method] = resolve_emd_cost_matrix( ...
+        cost_matrix_input, srcInfo_local, distanceType_resolved, ...
+        source_idx, Nsources_local)
     n_used = numel(source_idx);
 
     if ~isempty(cost_matrix_input)
         if isequal(size(cost_matrix_input), [Nsources_local, Nsources_local])
             cost_matrix = cost_matrix_input(source_idx, source_idx);
+            method = 'provided_full_cost_matrix';
         elseif isequal(size(cost_matrix_input), [n_used, n_used])
             cost_matrix = cost_matrix_input;
+            method = 'provided_selected_cost_matrix';
         else
             error('EMDCostMatrix must be either Nsources x Nsources or NumSourcesUsed x NumSourcesUsed.');
         end
@@ -421,10 +644,19 @@ function cost_matrix = resolve_emd_cost_matrix(cost_matrix_input, srcInfo_local,
         switch distanceType_resolved
             case 'geodesic_matrix'
                 cost_matrix = srcInfo_local.GeodesicDistanceMatrix(source_idx, source_idx);
+                method = 'geodesic_distance_matrix';
             case 'geodesic_graph'
-                cost_matrix = compute_geodesic_emd_cost_matrix(srcInfo_local, source_idx);
+                [cost_matrix, usedFallback] = ...
+                    compute_geodesic_emd_cost_matrix( ...
+                        srcInfo_local, source_idx);
+                if usedFallback
+                    method = 'euclidean_fallback_from_geodesic_graph';
+                else
+                    method = 'geodesic_graph_shortest_path';
+                end
             otherwise
                 cost_matrix = compute_pairwise_euclidean(srcInfo_local.Vertices(source_idx, :));
+                method = 'euclidean_pairwise';
         end
     end
 
@@ -453,11 +685,14 @@ function cost_matrix = compute_pairwise_euclidean(coords)
     end
 end
 
-function cost_matrix = compute_geodesic_emd_cost_matrix(srcInfo_local, source_idx)
+function [cost_matrix, usedFallback] = ...
+        compute_geodesic_emd_cost_matrix(srcInfo_local, source_idx)
+    usedFallback = false;
     if ~isfield(srcInfo_local, 'VertConn') || isempty(srcInfo_local.VertConn) || exist('graphshortestpath', 'file') ~= 2
         warning('seal_evaluate_spatial_metrics:EMDGeodesicFallback', ...
             'Geodesic EMD cost matrix is unavailable. Falling back to Euclidean distances.');
         cost_matrix = compute_pairwise_euclidean(srcInfo_local.Vertices(source_idx, :));
+        usedFallback = true;
         return;
     end
 
@@ -660,6 +895,7 @@ function [auc_pr, precision_recall_curve, ParamPR_local] = compute_pr_auc(s_est_
     ParamPR_local = struct('Method', 'ranked_score_average_precision', ...
         'NumPositive', num_positive, ...
         'NumNegative', num_sources - num_positive, ...
+        'PositivePrevalence', num_positive / num_sources, ...
         'NumDistinctScores', 0, ...
         'NormalizedByRecallRange', false);
     if num_positive == 0
@@ -708,42 +944,85 @@ function [MSE,CORRall,CORRroi,CORRavg] = ESItemporalMetric(s_est,s_real,activevo
 
     real_norm = norm(s_real, 'fro');
     est_norm = norm(s_est, 'fro');
-    s_real_norm = s_real/real_norm;
-    s_est_norm = s_est/est_norm;
-    if real_norm < eps || est_norm < eps
+    if real_norm < eps
+        MSE = NaN;
+        CORRall = NaN;
+        CORRroi = NaN;
+        CORRavg = NaN;
+        return;
+    end
+    s_real_norm = s_real / real_norm;
+    if est_norm < eps
+        s_est_norm = zeros(size(s_est));
         MSE = NaN;
     else
+        s_est_norm = s_est / est_norm;
         MSE = norm(s_real_norm - s_est_norm, 'fro');
     end
 
-
     activevox = [];
     if isempty(activevoxseed)
-        CORRavg = NaN;
-        CORRroi = NaN;
         activevoxseed = {};
     elseif isnumeric(activevoxseed)
         activevoxseed = num2cell(activevoxseed(:)');
     end
     numK = numel(activevoxseed);
-    Sgt = zeros(numK,size(s_est_norm,2));
-    Src = Sgt;
+    regionCorrelation = nan(numK, 1);
     for k = 1:numK
         tseed = activevoxseed{k};
-        activevox = union(activevox,tseed);
-        Sgt(k,:) = mean(s_real_norm(tseed,:));
-        Src(k,:) = mean(s_est_norm(tseed,:));
+        activevox = union(activevox, tseed);
+        % The explicit dimension is essential for singleton source ROIs.
+        trueAverage = mean(s_real_norm(tseed, :), 1);
+        estimatedAverage = mean(s_est_norm(tseed, :), 1);
+        regionCorrelation(k) = correlation_or_zero( ...
+            trueAverage, estimatedAverage);
     end
-    Sgt = Sgt-mean(Sgt,2); Src = Src-mean(Src,2);
-    CORRavg = mean(abs(sum(Sgt.*Src,2))./sqrt(sum(Sgt.^2,2).*sum(Src.^2,2)+1e-16));
-
-    S_centered = s_real_norm - mean(s_real_norm,2);
-    S_est_centerd = s_est_norm - mean(s_est_norm,2);
-    CORRvox = abs(sum(S_centered.*S_est_centerd,2))./sqrt(sum(S_centered.^2,2).*sum(S_est_centerd.^2,2)+1e-16);
-    CORRall = mean(CORRvox);
-    if ~isempty(activevox)
-        CORRroi = mean(CORRvox(activevox));
+    validRegion = isfinite(regionCorrelation);
+    if any(validRegion)
+        CORRavg = mean(regionCorrelation(validRegion));
+    else
+        CORRavg = NaN;
     end
 
+    S_centered = s_real_norm - mean(s_real_norm, 2);
+    S_est_centered = s_est_norm - mean(s_est_norm, 2);
+    trueVariation = sqrt(sum(S_centered.^2, 2));
+    estimatedVariation = sqrt(sum(S_est_centered.^2, 2));
+    varyingTruth = trueVariation > eps;
+    CORRvox = nan(size(trueVariation));
+    jointlyVarying = varyingTruth & estimatedVariation > eps;
+    CORRvox(jointlyVarying) = abs(sum( ...
+        S_centered(jointlyVarying, :) .* ...
+        S_est_centered(jointlyVarying, :), 2)) ./ ...
+        (trueVariation(jointlyVarying) .* ...
+         estimatedVariation(jointlyVarying));
+    % A varying true waveform reconstructed as a constant/zero waveform is
+    % a failure (correlation 0), not an undefined row to be silently omitted.
+    CORRvox(varyingTruth & estimatedVariation <= eps) = 0;
+    if any(varyingTruth)
+        CORRall = mean(CORRvox(varyingTruth));
+    else
+        CORRall = NaN;
+    end
+    roiWithTruth = intersect(activevox(:), find(varyingTruth));
+    if isempty(roiWithTruth)
+        CORRroi = NaN;
+    else
+        CORRroi = mean(CORRvox(roiWithTruth));
+    end
+end
 
+function value = correlation_or_zero(firstSeries, secondSeries)
+    firstCentered = firstSeries - mean(firstSeries);
+    secondCentered = secondSeries - mean(secondSeries);
+    firstNorm = norm(firstCentered);
+    secondNorm = norm(secondCentered);
+    if firstNorm <= eps
+        value = NaN;
+    elseif secondNorm <= eps
+        value = 0;
+    else
+        value = abs(sum(firstCentered .* secondCentered)) / ...
+            (firstNorm * secondNorm);
+    end
 end

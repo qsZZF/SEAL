@@ -1279,9 +1279,16 @@ classdef SEAL_Simulation < matlab.apps.AppBase
         % Create UIFigure and components
         function createComponents(app)
 
+            % H is the main GUI height.  Keep the original 398:490 aspect
+            % ratio, scale controls uniformly, and tighten panel whitespace
+            % where needed to remove the original overlaps.
+            H = 558;
+            layoutScale = H / 490;
+
             % Create UIFigure and hide until all components are created
             app.UIFigure = uifigure('Visible', 'off');
-            app.UIFigure.Position = [100 100 398 490];
+            app.UIFigure.Position = [100 100 398 * layoutScale H];
+            app.UIFigure.Resize = 'off';
             app.UIFigure.Name = 'MATLAB App';
 
             % Create SourceLevelSettingPanel
@@ -1291,7 +1298,7 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.SourceLevelSettingPanel.Title = 'Source Level Setting';
             app.SourceLevelSettingPanel.FontName = 'Arial';
             app.SourceLevelSettingPanel.FontWeight = 'bold';
-            app.SourceLevelSettingPanel.Position = [1 195 397 296];
+            app.SourceLevelSettingPanel.Position = layoutScale .* [1 197 397 293];
 
             % Create SourceTimeSeriesPanel
             app.SourceTimeSeriesPanel = uipanel(app.SourceLevelSettingPanel);
@@ -1299,100 +1306,100 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.SourceTimeSeriesPanel.Title = 'Source Time Series';
             app.SourceTimeSeriesPanel.FontName = 'Arial';
             app.SourceTimeSeriesPanel.FontWeight = 'bold';
-            app.SourceTimeSeriesPanel.Position = [0 0 209 276];
+            app.SourceTimeSeriesPanel.Position = layoutScale .* [0 0 206 276];
 
             % Create TimeRangeEditFieldLabel
             app.TimeRangeEditFieldLabel = uilabel(app.SourceTimeSeriesPanel);
-            app.TimeRangeEditFieldLabel.Position = [18 176 70 22];
+            app.TimeRangeEditFieldLabel.Position = layoutScale .* [18 176 70 22];
             app.TimeRangeEditFieldLabel.Text = 'Time Range';
 
             % Create TimeRangeEditField
             app.TimeRangeEditField = uieditfield(app.SourceTimeSeriesPanel, 'text');
             app.TimeRangeEditField.HorizontalAlignment = 'right';
-            app.TimeRangeEditField.Position = [115 176 76 22];
+            app.TimeRangeEditField.Position = layoutScale .* [115 176 76 22];
             app.TimeRangeEditField.Value = '[-1, 1]';
 
             % Create ERPCheckBox
             app.ERPCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.ERPCheckBox.ValueChangedFcn = createCallbackFcn(app, @ERPCheckBoxValueChanged, true);
             app.ERPCheckBox.Text = 'ERP';
-            app.ERPCheckBox.Position = [22 137 47 22];
+            app.ERPCheckBox.Position = layoutScale .* [22 137 47 22];
 
             % Create ERSPCheckBox
             app.ERSPCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.ERSPCheckBox.ValueChangedFcn = createCallbackFcn(app, @ERSPCheckBoxValueChanged, true);
             app.ERSPCheckBox.Text = 'ERSP';
-            app.ERSPCheckBox.Position = [22 117 55 22];
+            app.ERSPCheckBox.Position = layoutScale .* [22 113 55 22];
 
             % Create ERP_GaborCheckBox
             app.ERP_GaborCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.ERP_GaborCheckBox.ValueChangedFcn = createCallbackFcn(app, @ERP_GaborCheckBoxValueChanged, true);
             app.ERP_GaborCheckBox.Text = 'ERP_Gabor';
-            app.ERP_GaborCheckBox.Position = [96 137 87 22];
+            app.ERP_GaborCheckBox.Position = layoutScale .* [96 137 87 22];
 
             % Create Gauss_PulseCheckBox
             app.Gauss_PulseCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.Gauss_PulseCheckBox.ValueChangedFcn = createCallbackFcn(app, @Gauss_PulseCheckBoxValueChanged, true);
             app.Gauss_PulseCheckBox.Text = 'Gauss_Pulse';
-            app.Gauss_PulseCheckBox.Position = [96 117 93 22];
+            app.Gauss_PulseCheckBox.Position = layoutScale .* [96 113 93 22];
 
             % Create Shap_spikeCheckBox
             app.Shap_spikeCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.Shap_spikeCheckBox.ValueChangedFcn = createCallbackFcn(app, @Shap_spikeCheckBoxValueChanged, true);
             app.Shap_spikeCheckBox.Text = 'Shap_spike';
-            app.Shap_spikeCheckBox.Position = [96 97 85 22];
+            app.Shap_spikeCheckBox.Position = layoutScale .* [96 89 85 22];
 
             % Create NMM_spikeCheckBox
             app.NMM_spikeCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.NMM_spikeCheckBox.ValueChangedFcn = createCallbackFcn(app, @NMM_spikeCheckBoxValueChanged, true);
             app.NMM_spikeCheckBox.Text = 'NMM_spike';
-            app.NMM_spikeCheckBox.Position = [96 77 85 22];
+            app.NMM_spikeCheckBox.Position = layoutScale .* [96 65 85 22];
 
             % Create Rest_sinCheckBox
             app.Rest_sinCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.Rest_sinCheckBox.ValueChangedFcn = createCallbackFcn(app, @Rest_sinCheckBoxValueChanged, true);
             app.Rest_sinCheckBox.Text = 'Rest_sin';
-            app.Rest_sinCheckBox.Position = [22 97 69 22];
+            app.Rest_sinCheckBox.Position = layoutScale .* [22 89 69 22];
 
             % Create Rest_2CheckBox
             app.Rest_2CheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.Rest_2CheckBox.ValueChangedFcn = createCallbackFcn(app, @Rest_2CheckBoxValueChanged, true);
             app.Rest_2CheckBox.Text = 'Rest_2';
-            app.Rest_2CheckBox.Position = [22 77 60 22];
+            app.Rest_2CheckBox.Position = layoutScale .* [22 65 60 22];
 
             % Create ARCheckBox
             app.ARCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.ARCheckBox.ValueChangedFcn = createCallbackFcn(app, @ARCheckBoxValueChanged, true);
             app.ARCheckBox.Text = 'AR';
-            app.ARCheckBox.Position = [22 57 39 22];
+            app.ARCheckBox.Position = layoutScale .* [22 41 39 22];
 
             % Create Pink_noiseCheckBox
             app.Pink_noiseCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.Pink_noiseCheckBox.ValueChangedFcn = createCallbackFcn(app, @Pink_noiseCheckBoxValueChanged, true);
             app.Pink_noiseCheckBox.Text = 'Pink_noise';
-            app.Pink_noiseCheckBox.Position = [96 57 81 22];
+            app.Pink_noiseCheckBox.Position = layoutScale .* [96 41 81 22];
 
             % Create AddCheckBox
             app.AddCheckBox = uicheckbox(app.SourceTimeSeriesPanel);
             app.AddCheckBox.Text = 'Add';
             app.AddCheckBox.FontColor = [0.851 0.3255 0.098];
-            app.AddCheckBox.Position = [68 35 71 22];
+            app.AddCheckBox.Position = layoutScale .* [120 9 71 22];
 
             % Create PreviewButton
             app.PreviewButton = uibutton(app.SourceTimeSeriesPanel, 'push');
             app.PreviewButton.ButtonPushedFcn = createCallbackFcn(app, @PreviewButtonPushed, true);
-            app.PreviewButton.Position = [48 9 100 23];
+            app.PreviewButton.Position = layoutScale .* [10 9 100 23];
             app.PreviewButton.Text = 'Preview';
 
             % Create SamplingRateEditFieldLabel
             app.SamplingRateEditFieldLabel = uilabel(app.SourceTimeSeriesPanel);
             app.SamplingRateEditFieldLabel.HorizontalAlignment = 'right';
-            app.SamplingRateEditFieldLabel.Position = [12 211 84 22];
+            app.SamplingRateEditFieldLabel.Position = layoutScale .* [12 211 84 22];
             app.SamplingRateEditFieldLabel.Text = 'Sampling Rate';
 
             % Create SamplingRateEditField
             app.SamplingRateEditField = uieditfield(app.SourceTimeSeriesPanel, 'numeric');
-            app.SamplingRateEditField.Position = [115 211 76 22];
+            app.SamplingRateEditField.Position = layoutScale .* [115 211 76 22];
             app.SamplingRateEditField.Value = 1000;
 
             % Create SourcePatchGenerationPanel
@@ -1401,76 +1408,76 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.SourcePatchGenerationPanel.Title = ' Source Patch Generation';
             app.SourcePatchGenerationPanel.FontName = 'Arial';
             app.SourcePatchGenerationPanel.FontWeight = 'bold';
-            app.SourcePatchGenerationPanel.Position = [207 57 189 219];
+            app.SourcePatchGenerationPanel.Position = layoutScale .* [207 57 189 219];
 
             % Create RandButton
             app.RandButton = uibutton(app.SourcePatchGenerationPanel, 'push');
             app.RandButton.ButtonPushedFcn = createCallbackFcn(app, @RandButtonPushed, true);
-            app.RandButton.Position = [13 141 48 22];
+            app.RandButton.Position = layoutScale .* [13 141 48 22];
             app.RandButton.Text = 'Rand';
 
             % Create LoadButton
             app.LoadButton = uibutton(app.SourcePatchGenerationPanel, 'push');
             app.LoadButton.ButtonPushedFcn = createCallbackFcn(app, @LoadButtonPushed, true);
-            app.LoadButton.Position = [13 115 48 22];
+            app.LoadButton.Position = layoutScale .* [13 115 48 22];
             app.LoadButton.Text = 'Load';
 
             % Create SelectfromAtlasButton
             app.SelectfromAtlasButton = uibutton(app.SourcePatchGenerationPanel, 'push');
             app.SelectfromAtlasButton.ButtonPushedFcn = createCallbackFcn(app, @SelectfromAtlasButtonPushed, true);
-            app.SelectfromAtlasButton.Position = [66 141 106 22];
+            app.SelectfromAtlasButton.Position = layoutScale .* [66 141 106 22];
             app.SelectfromAtlasButton.Text = 'Select from Atlas';
 
             % Create SelectfromcortexButton
             app.SelectfromcortexButton = uibutton(app.SourcePatchGenerationPanel, 'push');
             app.SelectfromcortexButton.ButtonPushedFcn = createCallbackFcn(app, @SelectfromcortexButtonPushed, true);
-            app.SelectfromcortexButton.Position = [66 115 106 22];
+            app.SelectfromcortexButton.Position = layoutScale .* [66 115 106 22];
             app.SelectfromcortexButton.Text = 'Select from cortex';
 
             % Create PatchAreamm2EditFieldLabel
             app.PatchAreamm2EditFieldLabel = uilabel(app.SourcePatchGenerationPanel);
-            app.PatchAreamm2EditFieldLabel.Position = [12 83 94 22];
+            app.PatchAreamm2EditFieldLabel.Position = layoutScale .* [12 83 94 22];
             app.PatchAreamm2EditFieldLabel.Text = 'Patch Area/mm2';
 
             % Create PatchAreamm2EditField
             app.PatchAreamm2EditField = uieditfield(app.SourcePatchGenerationPanel, 'text');
             app.PatchAreamm2EditField.HorizontalAlignment = 'right';
-            app.PatchAreamm2EditField.Position = [111 83 59 22];
+            app.PatchAreamm2EditField.Position = layoutScale .* [111 83 59 22];
             app.PatchAreamm2EditField.Value = '600';
 
             % Create DecayModelDropDownLabel
             app.DecayModelDropDownLabel = uilabel(app.SourcePatchGenerationPanel);
             app.DecayModelDropDownLabel.HorizontalAlignment = 'right';
-            app.DecayModelDropDownLabel.Position = [7 53 75 22];
+            app.DecayModelDropDownLabel.Position = layoutScale .* [7 53 75 22];
             app.DecayModelDropDownLabel.Text = 'Decay Model';
 
             % Create DecayModelDropDown
             app.DecayModelDropDown = uidropdown(app.SourcePatchGenerationPanel);
             app.DecayModelDropDown.Items = {'Gaussian', 'Linear', 'Flat', 'Exponential'};
             app.DecayModelDropDown.ValueChangedFcn = createCallbackFcn(app, @DecayModelDropDownValueChanged, true);
-            app.DecayModelDropDown.Position = [93 53 77 22];
+            app.DecayModelDropDown.Position = layoutScale .* [93 53 77 22];
             app.DecayModelDropDown.Value = 'Gaussian';
 
             % Create PowerDecayEditFieldLabel
             app.PowerDecayEditFieldLabel = uilabel(app.SourcePatchGenerationPanel);
-            app.PowerDecayEditFieldLabel.Position = [12 22 90 22];
+            app.PowerDecayEditFieldLabel.Position = layoutScale .* [12 22 90 22];
             app.PowerDecayEditFieldLabel.Text = 'Power Decay/%';
 
             % Create PowerDecayEditField
             app.PowerDecayEditField = uieditfield(app.SourcePatchGenerationPanel, 'text');
             app.PowerDecayEditField.HorizontalAlignment = 'right';
-            app.PowerDecayEditField.Position = [111 22 59 22];
+            app.PowerDecayEditField.Position = layoutScale .* [111 22 59 22];
             app.PowerDecayEditField.Value = '50';
 
             % Create SeedVoxelsEditField_2Label
             app.SeedVoxelsEditField_2Label = uilabel(app.SourcePatchGenerationPanel);
             app.SeedVoxelsEditField_2Label.HorizontalAlignment = 'right';
-            app.SeedVoxelsEditField_2Label.Position = [8 172 72 22];
+            app.SeedVoxelsEditField_2Label.Position = layoutScale .* [8 172 72 22];
             app.SeedVoxelsEditField_2Label.Text = 'Seed Voxels';
 
             % Create SeedVoxelsEditField
             app.SeedVoxelsEditField = uieditfield(app.SourcePatchGenerationPanel, 'numeric');
-            app.SeedVoxelsEditField.Position = [111 172 59 22];
+            app.SeedVoxelsEditField.Position = layoutScale .* [111 172 59 22];
             app.SeedVoxelsEditField.Value = 1;
 
             % Create AddSourceButton
@@ -1478,7 +1485,7 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.AddSourceButton.ButtonPushedFcn = createCallbackFcn(app, @AddSourceButtonPushed, true);
             app.AddSourceButton.FontWeight = 'bold';
             app.AddSourceButton.FontColor = [0.149 0.149 0.149];
-            app.AddSourceButton.Position = [223 13 157 28];
+            app.AddSourceButton.Position = layoutScale .* [223 13 157 28];
             app.AddSourceButton.Text = 'Add Source';
 
             % Create SensorLevelSettingPanel
@@ -1488,18 +1495,18 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.SensorLevelSettingPanel.Title = 'Sensor Level Setting';
             app.SensorLevelSettingPanel.FontName = 'Arial';
             app.SensorLevelSettingPanel.FontWeight = 'bold';
-            app.SensorLevelSettingPanel.Position = [1 136 397 60];
+            app.SensorLevelSettingPanel.Position = layoutScale .* [1 139 397 56];
 
             % Create SimulateNoiseButton
             app.SimulateNoiseButton = uibutton(app.SensorLevelSettingPanel, 'push');
             app.SimulateNoiseButton.ButtonPushedFcn = createCallbackFcn(app, @SimulateNoiseButtonPushed, true);
-            app.SimulateNoiseButton.Position = [234 10 96 22];
+            app.SimulateNoiseButton.Position = layoutScale .* [291.25 10 96 22];
             app.SimulateNoiseButton.Text = 'Simulate Noise';
 
             % Create SetBackgroundActivityButton
             app.SetBackgroundActivityButton = uibutton(app.SensorLevelSettingPanel, 'push');
             app.SetBackgroundActivityButton.ButtonPushedFcn = createCallbackFcn(app, @SetBackgroundActivityButtonPushed, true);
-            app.SetBackgroundActivityButton.Position = [55 10 137 22];
+            app.SetBackgroundActivityButton.Position = layoutScale .* [9.75 10 137 22];
             app.SetBackgroundActivityButton.Text = 'Set Background Activity';
 
             % Create SourceListPanel
@@ -1509,30 +1516,30 @@ classdef SEAL_Simulation < matlab.apps.AppBase
             app.SourceListPanel.Title = 'Source List';
             app.SourceListPanel.FontName = 'Arial';
             app.SourceListPanel.FontWeight = 'bold';
-            app.SourceListPanel.Position = [1 28 397 109];
+            app.SourceListPanel.Position = layoutScale .* [1 29 397 108];
 
             % Create SourceTable
             app.SourceTable = uitable(app.SourceListPanel);
             app.SourceTable.ColumnName = {'No.'; 'Vertices'; 'Stimulus'};
             app.SourceTable.RowName = {};
             app.SourceTable.SelectionType = 'row';
-            app.SourceTable.Position = [0 0 397 89];
+            app.SourceTable.Position = layoutScale .* [0 0 397 89];
 
             % Create OKButton
             app.OKButton = uibutton(app.UIFigure, 'push');
             app.OKButton.ButtonPushedFcn = createCallbackFcn(app, @OKButtonPushed, true);
-            app.OKButton.Position = [279 4 100 23];
+            app.OKButton.Position = layoutScale .* [279 4 100 23];
             app.OKButton.Text = 'OK';
 
             % Create StandardAnswerButton
             app.StandardAnswerButton = uibutton(app.UIFigure, 'push');
             app.StandardAnswerButton.ButtonPushedFcn = createCallbackFcn(app, @StandardAnswerButtonPushed, true);
-            app.StandardAnswerButton.Position = [44 4 106 23];
+            app.StandardAnswerButton.Position = layoutScale .* [44 4 106 23];
             app.StandardAnswerButton.Text = 'Standard Answer';
 
             % Create LoadRealisticNoiseButton
-            app.LoadRealisticNoiseButton = uibutton(app.UIFigure, 'push');
-            app.LoadRealisticNoiseButton.Position = [499 136 125 22];
+            app.LoadRealisticNoiseButton = uibutton(app.SensorLevelSettingPanel, 'push');
+            app.LoadRealisticNoiseButton.Position = layoutScale .* [156.5 10 125 22];
             app.LoadRealisticNoiseButton.Text = 'Load Realistic Noise';
 
             % Create SourceListMenu

@@ -26,7 +26,7 @@ function [Source_Estimate, Parameters] = seal_BlockChampagne(Data, L, sourceSpac
 %                                        learn a full symmetric covariance for
 %                                        sources within each parcel.
 %                                        Example: {[1:10], [11, 15, 22]}. Default: {}.
-%       'MaxIterations' (integer): Maximum number of iterations. Default: 100.
+%       'MaxIterations' (integer): Maximum number of iterations. Default: 50.
 %       'Tolerance' (double): Convergence tolerance for the cost function.
 %                             Default: 1e-8.
 %       'LearnNoise' (logical): If true, augments the leadfield to learn a
@@ -49,6 +49,8 @@ function [Source_Estimate, Parameters] = seal_BlockChampagne(Data, L, sourceSpac
 %           .LearnedNoiseCovariance (matrix): The final estimated noise covariance.
 %           .CostHistory (vector): The value of the cost function at each iteration.
 %           .NumIterationsPerformed (integer): Number of iterations completed.
+%           .Converged (logical): True only when the finite relative cost
+%                                 change satisfies Tolerance.
 %           .OptionsPassed (struct): The user-provided and default options.
 %
 %   Reference:
@@ -63,16 +65,30 @@ addRequired(p, 'Data', @(x) isnumeric(x) && ismatrix(x));
 addRequired(p, 'L', @(x) isnumeric(x) && ismatrix(x));
 addRequired(p, 'sourceSpaceInfo', @isstruct);
 
-addParameter(p, 'NoiseCovariance', [], @(x) ismatrix(x));
-addParameter(p, 'NoiseObservationMatrix', [], @(x) ismatrix(x));
+addParameter(p, 'NoiseCovariance', [], ...
+    @(x) isempty(x) || (isnumeric(x) && ismatrix(x)));
+addParameter(p, 'NoiseObservationMatrix', [], ...
+    @(x) isempty(x) || (isnumeric(x) && ismatrix(x)));
 addParameter(p, 'AtlasConstraints', {}, @iscell);
-addParameter(p, 'MaxIterations', 50, @(x) isscalar(x) && x > 0);
-addParameter(p, 'Tolerance', 1e-8, @(x) isscalar(x) && x > 0);
-addParameter(p, 'LearnNoise', true, @islogical);
-addParameter(p, 'UpdateNoiseCovariance', true, @islogical);
-addParameter(p, 'NeighborOrder', 1, @(x) isscalar(x) && x >= 0);
-addParameter(p, 'BlockCorrelation', 0.99, @(x) isscalar(x) && x > 0 && x < 1);
-addParameter(p, 'NumOrientations', 1, @(x) isscalar(x) && ismember(x, [1, 3]));
+addParameter(p, 'MaxIterations', 50, ...
+    @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+    isfinite(x) && x >= 1 && x == fix(x));
+addParameter(p, 'Tolerance', 1e-8, ...
+    @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+    isfinite(x) && x > 0);
+addParameter(p, 'LearnNoise', true, ...
+    @(x) islogical(x) && isscalar(x));
+addParameter(p, 'UpdateNoiseCovariance', true, ...
+    @(x) islogical(x) && isscalar(x));
+addParameter(p, 'NeighborOrder', 1, ...
+    @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+    isfinite(x) && x >= 0 && x == fix(x));
+addParameter(p, 'BlockCorrelation', 0.99, ...
+    @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+    isfinite(x) && x > 0 && x < 1);
+addParameter(p, 'NumOrientations', 1, ...
+    @(x) isnumeric(x) && isreal(x) && isscalar(x) && ...
+    isfinite(x) && ismember(x, [1, 3]));
 
 try
     parse(p, Data, L, sourceSpaceInfo, varargin{:});
@@ -92,6 +108,13 @@ nd = Parameters.OptionsPassed.NumOrientations;
 Cnoise = Parameters.OptionsPassed.NoiseCovariance;
 noiseObsMatrix = Parameters.OptionsPassed.NoiseObservationMatrix;
 atlasConstraints = Parameters.OptionsPassed.AtlasConstraints;
+
+if ~isreal(Data) || ~isreal(L) || ...
+        any(~isfinite(Data(:))) || any(~isfinite(L(:)))
+    error('seal_BlockChampagne:NonFiniteInput', ...
+        'Data and L must be real matrices containing only finite values.');
+end
+
 if nd > 1 && learnNoise
     error('seal_BlockChampagne:IncompatibleParameters', ...
           'Simultaneously using multiple orientations (NumOrientations > 1) and learning noise (LearnNoise=true) is not supported. Please set one of them to its default value.');
@@ -99,15 +122,41 @@ end
 %% --- Initialization ---
 [nSensor, nSources_total] = size(L);
 nSamp = size(Data, 2);
+if isempty(Data) || isempty(L) || nSamp < 1 || size(Data, 1) ~= nSensor
+    error('seal_BlockChampagne:DimensionMismatch', ...
+        ['Data and L must be nonempty and have the same number of ' ...
+         'sensor rows.']);
+end
+if mod(nSources_total, nd) ~= 0
+    error('seal_BlockChampagne:OrientationMismatch', ...
+        ['The number of lead-field columns must be divisible by ' ...
+         'NumOrientations.']);
+end
 nSources_loc = nSources_total / nd;
 
 % Initialize noise covariance if not provided
 if isempty(Cnoise)
     Cnoise = 1e-4 * trace(Data*Data'/nSamp) * eye(nSensor);
+elseif ~isreal(Cnoise) || any(~isfinite(Cnoise(:))) || ...
+        ~isequal(size(Cnoise), [nSensor, nSensor])
+    error('seal_BlockChampagne:NoiseCovarianceDimensionMismatch', ...
+        ['NoiseCovariance must be a finite real Nchannels-by-Nchannels ' ...
+         'matrix.']);
 end
 Covy = Data * Data' / nSamp;
+Covy = real((Covy + Covy') / 2);
 
-MM = sourceSpaceInfo.VertConn;
+if ~isfield(sourceSpaceInfo, 'VertConn') || ...
+        ~(isnumeric(sourceSpaceInfo.VertConn) || ...
+          islogical(sourceSpaceInfo.VertConn)) || ...
+        ~isequal(size(sourceSpaceInfo.VertConn), ...
+                 [nSources_loc, nSources_loc]) || ...
+        any(~isfinite(double(sourceSpaceInfo.VertConn(:))))
+    error('seal_BlockChampagne:InvalidVertConn', ...
+        ['sourceSpaceInfo.VertConn must be a finite ' ...
+         'Nlocations-by-Nlocations matrix.']);
+end
+MM = sparse(sourceSpaceInfo.VertConn);
 if Knb > 0
     MM = MM^Knb;
 end
@@ -115,8 +164,12 @@ end
 % --- Augment Leadfield to Learn Noise ---
 if learnNoise
     if ~isempty(noiseObsMatrix)
-        if size(noiseObsMatrix, 1) ~= nSensor
-            error('seal_BlockChampagne:DimMismatch', 'NoiseObservationMatrix must have the same number of rows (sensors) as the leadfield L.');
+        if ~isreal(noiseObsMatrix) || ...
+                any(~isfinite(noiseObsMatrix(:))) || ...
+                size(noiseObsMatrix, 1) ~= nSensor
+            error('seal_BlockChampagne:DimMismatch', ...
+                ['NoiseObservationMatrix must be finite, real, and have ' ...
+                 'the same number of rows (sensors) as the leadfield L.']);
         end
         noiseLeadfield = noiseObsMatrix;
     else
@@ -162,8 +215,18 @@ LFG = LF * G;
 nGroups_total = size(LFG, 2);
 
 % --- Initialize hyperparameters (gammas) ---
-initial_gamma_val = trace(Covy) / trace(LF*LF.');
-Cgamma = (ones(naSource,1) + 1e-1*randn(naSource,1)) * initial_gamma_val;
+leadfield_power = real(trace(LF*LF.'));
+if ~isfinite(leadfield_power) || leadfield_power <= 0
+    error('seal_BlockChampagne:DegenerateLeadfield', ...
+        'The augmented lead field must have positive finite energy.');
+end
+initial_gamma_val = real(trace(Covy)) / leadfield_power;
+if ~isfinite(initial_gamma_val) || initial_gamma_val <= 0
+    initial_gamma_val = 1e-12;
+end
+Cgamma = (ones(naSource,1) + 1e-1*randn(naSource,1)) * ...
+    initial_gamma_val;
+Cgamma = min(max(real(Cgamma), 1e-12), 1e16);
 gamma = [];
 for i = 1:naSource
     gamma = [gamma; Cgamma(i) * ones(group_sizes(i)*nd, 1)];
@@ -204,8 +267,12 @@ end
 
 
 %% --- Main Iterative Loop ---
-cost = -inf;
-costlist = [];
+cost = NaN;
+costlist = nan(1, maxIter);
+costLoadingHistory = nan(1, maxIter);
+relativeCostChange = NaN;
+converged = false;
+terminationReason = 'maximum_iterations';
 fprintf('Running Block Champagne algorithm...\n');
 Sigma_y = LFG .* repmat(gamma',nSensor,1) * LFG'+ Cnoise;
 for iter = 1:maxIter
@@ -231,13 +298,25 @@ for iter = 1:maxIter
             group_idx_expanded = group_indices{i};
         end
        
-        ss = trace(W(group_idx_expanded,:) * Covy * W(group_idx_expanded,:)');
-        z = trace(LFG(:,group_idx_expanded)' * Sigma_y_inv * LFG(:,group_idx_expanded));
-        Cgamma(i) = sqrt(ss) / max(sqrt(z),1e-12);
+        ss = real(trace(W(group_idx_expanded,:) * Covy * ...
+            W(group_idx_expanded,:)'));
+        z = real(trace(LFG(:,group_idx_expanded)' * Sigma_y_inv * ...
+            LFG(:,group_idx_expanded)));
+        if ~isfinite(ss) || ~isfinite(z)
+            error('seal_BlockChampagne:NonFiniteHyperparameterUpdate', ...
+                ['A non-finite block update was encountered at ' ...
+                 'iteration %d.'], iter);
+        end
+        Cgamma(i) = sqrt(max(ss, 0)) / max(sqrt(max(z, 0)),1e-12);
 %         Cgamma(i) = (sqrt(z) / max(z, 1e-8)) * sqrt(ss);
     end
     
     % Clamp gamma values to avoid numerical instability
+    if any(~isfinite(Cgamma))
+        error('seal_BlockChampagne:NonFiniteHyperparameterUpdate', ...
+            ['A non-finite hyperparameter was encountered at ' ...
+             'iteration %d.'], iter);
+    end
     Cgamma(Cgamma > 1e16) = 1e16;
     Cgamma(Cgamma < 1e-12) = 1e-12;
     gamma = [];
@@ -273,27 +352,42 @@ for iter = 1:maxIter
     % --- M-Step: Update Noise Covariance ---
     if updateCn
         fw = eye(nSensor) - LFG*W;
-        lam = sqrt(sum(fw*Covy.*fw, 2) ./ diag(Sigma_y_inv));
+        noiseNumerator = real(sum(fw*Covy.*fw, 2));
+        noiseDenominator = real(diag(Sigma_y_inv));
+        noiseRatio = max(noiseNumerator, 0) ./ ...
+            max(noiseDenominator, eps);
+        if any(~isfinite(noiseRatio))
+            error('seal_BlockChampagne:NonFiniteNoiseUpdate', ...
+                ['A non-finite noise update was encountered at ' ...
+                 'iteration %d.'], iter);
+        end
+        lam = sqrt(noiseRatio);
         Cnoise = diag(max(real(lam), 1e-8));
     end
     
     % --- Cost Function (Marginal Log-Likelihood) ---
     cost_old = cost;
     Sigma_y = Sigma_y + Cnoise;
-    [logDet_Sigma_y, chol_err] = chol_logdet(Sigma_y);
-    
-    if chol_err
-        cost = -inf;
+    [cost, costLoadingHistory(iter)] = ...
+        stable_marginal_log_likelihood(Covy, Sigma_y);
+    costlist(iter) = cost;
+
+    if iter > 1 && isfinite(cost) && isfinite(cost_old)
+        costScale = max([1, abs(cost), abs(cost_old)]);
+        relativeCostChange = abs(cost - cost_old) / costScale;
     else
-        cost = -0.5 * trace(Covy * Sigma_y_inv) - 0.5 * logDet_Sigma_y - (nSensor/2)*log(2*pi);
+        relativeCostChange = NaN;
     end
-    costlist = [costlist, cost];
     
     if mod(iter,10) == 0
-    fprintf('  Iter %d: Cost = %.4f, Change = %.6f\n', iter, cost, abs((cost - cost_old) / cost));
+        fprintf('  Iter %d: Cost = %.4f, Change = %.6f\n', ...
+            iter, cost, relativeCostChange);
     end
     
-    if abs((cost - cost_old) / cost) < epsilon && iter > 1
+    if iter > 1 && isfinite(relativeCostChange) && ...
+            relativeCostChange <= epsilon
+        converged = true;
+        terminationReason = 'relative_cost_change';
         fprintf('Convergence reached.\n');
         break;
     end
@@ -312,7 +406,9 @@ if isAtlas
 end
 
 Sigma_y = Cnoise + LFG * Gamma_final * LFG';
-W_final = Gamma_final * LFG' / Sigma_y;
+[finalFactor, finalCovarianceLoading] = stable_covariance_factor(Sigma_y);
+W_final = (finalFactor \ ...
+    (finalFactor' \ (LFG * Gamma_final))).';
 
 % Transform back from group space to source space
 InverseOperator = G * W_final;
@@ -332,18 +428,76 @@ if isAtlas
     Parameters.LearnedAtlasCovariances = cellfun(@(c) c.gamma_matrix, AtlasSet, 'UniformOutput', false);
 end
 Parameters.LearnedNoiseCovariance = Cnoise;
-Parameters.CostHistory = costlist;
+Parameters.CostHistory = costlist(1:iter);
+Parameters.CostCovarianceLoadingHistory = ...
+    costLoadingHistory(1:iter);
 Parameters.NumIterationsPerformed = iter;
+Parameters.Converged = converged;
+Parameters.RelativeCostChange = relativeCostChange;
+Parameters.TerminationReason = terminationReason;
+Parameters.FinalCovarianceLoading = finalCovarianceLoading;
 
 end
 
-function [logDet, err] = chol_logdet(A)
-% Calculates the log-determinant of a symmetric positive definite matrix
-% using Cholesky factorization to avoid underflow/overflow.
-    [R, err] = chol(A);
-    if err ~= 0
-        logDet = -inf;
-    else
-        logDet = 2 * sum(log(diag(R)));
+function [cost, appliedLoading] = ...
+        stable_marginal_log_likelihood(Covy, SigmaY)
+% Evaluate a finite marginal log-likelihood using one stabilized covariance.
+    [factor, appliedLoading] = stable_covariance_factor(SigmaY);
+    solvedCovariance = factor \ (factor' \ Covy);
+    logDet = 2 * sum(log(diag(factor)));
+    nSensor = size(SigmaY, 1);
+    cost = -0.5 * real(trace(solvedCovariance)) - ...
+        0.5 * logDet - (nSensor / 2) * log(2*pi);
+    if ~isfinite(cost)
+        error('seal_BlockChampagne:NonFiniteCost', ...
+            'The stabilized marginal log-likelihood is non-finite.');
     end
+end
+
+function [factor, appliedLoading] = stable_covariance_factor(A)
+% Return an upper Cholesky factor, adding only the loading needed for SPD.
+    A = full(real((A + A') / 2));
+    if size(A, 1) ~= size(A, 2) || any(~isfinite(A(:)))
+        error('seal_BlockChampagne:NonFiniteCovariance', ...
+            'The model covariance must be a finite square matrix.');
+    end
+
+    n = size(A, 1);
+    [factor, flag] = chol(A);
+    if flag == 0 && all(isfinite(diag(factor))) && ...
+            all(diag(factor) > 0)
+        appliedLoading = 0;
+        return;
+    end
+
+    scale = max(abs(A(:)));
+    if isempty(scale) || ~isfinite(scale) || scale <= 0
+        scale = 1;
+    end
+    baseLoading = max(scale * 1e-12, eps(scale));
+
+    eigenvalues = eig(A);
+    if any(~isfinite(eigenvalues))
+        error('seal_BlockChampagne:NonFiniteCovariance', ...
+            'The model covariance has non-finite eigenvalues.');
+    end
+    minimumEigenvalue = min(real(eigenvalues));
+    appliedLoading = max(baseLoading, -minimumEigenvalue + baseLoading);
+
+    identity = eye(n);
+    for attempt = 1:12
+        [factor, flag] = chol(A + appliedLoading * identity);
+        if flag == 0 && all(isfinite(diag(factor))) && ...
+                all(diag(factor) > 0)
+            return;
+        end
+        appliedLoading = appliedLoading * 10;
+        if ~isfinite(appliedLoading)
+            break;
+        end
+    end
+
+    error('seal_BlockChampagne:CovarianceFactorizationFailed', ...
+        ['Unable to obtain a finite positive-definite model covariance ' ...
+         'after adaptive diagonal loading.']);
 end

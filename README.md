@@ -84,6 +84,40 @@ savepath
 SEAL_GUI
 ```
 
+## 统一算法执行策略
+
+GUI、Quick API 和文件夹批处理均通过统一的 `ExecutionPolicy` 规定试次处理与噪声处理，避免同一算法因入口不同而采用隐含的执行语义。内置 profile 如下：
+
+| Profile | `TrialMode` | `NoiseStrategy` | 用途 |
+|---|---|---|---|
+| `canonical` | `independent` | `brainstorm` | 当前推荐配置，也是 GUI、Quick API 和文件夹批处理的默认配置 |
+| `legacy_quick` | `independent` | `brainstorm` | 保留旧版 Quick 默认执行路径，以及无效协方差和 `pass_through` 的兼容回退 |
+| `legacy_batch` | `concatenate` | `unwhitened` | 保留旧版批处理的未白化、跨试次拼接行为 |
+
+`TrialMode` 可设为 `independent`（逐试次执行）、`concatenate`（沿时间拼接）或 `reject`（拒绝三维多试次输入）。`NoiseStrategy` 支持 `brainstorm`、`precomputed`、`baseline`、`data_cov`、`identity`、`pass_through` 和 `unwhitened`。GUI 默认采用 `canonical`，但其 `NoiseStrategy` 由界面中的噪声处理选项决定，初始值为 `brainstorm`。
+
+对三维数据估计 baseline 协方差时，框架先按 trial 顺序展平数据，再使用展平序列最前面的 `BaselineSamples` 个样本；它并不分别提取每个 trial 的 baseline。缺失或无效噪声协方差的处理由 policy 中的对应 fallback 字段显式决定。
+
+GUI 将一个算法的全部 trial 作为一次可追踪执行：`independent` 表示 solver 仍逐 trial 求解，但只有该算法的全部 trial 完成后才进入逐 trial 保存。因此，solver 阶段的失败或取消以“算法”为原子单位，而保存阶段的错误仍按 trial 记录。
+
+Quick API 可通过 profile 或单项覆盖指定策略：
+
+```matlab
+out = seal_runQuickSourceImaging(packagePath, ...
+    'ExecutionPolicy', 'canonical', ...
+    'TrialMode', 'independent', ...
+    'NoiseStrategy', 'data_cov');
+```
+
+算法开发者可直接调用共享执行入口；该入口依次完成策略解析、数据、leadfield 与传感器空间辅助资源的一致变换、注册算法执行和输出投影：
+
+```matlab
+execution = seal_executeAlgorithmWithPolicy( ...
+    algorithmID, context, parameterOverrides, 'canonical');
+```
+
+保存的结果元数据包含 `ExecutionPolicy`、`ExecutionPolicyReport` 和 `NoiseWhitening`；`ExecutionSummary` 同时记录 `TrialMode`、`TrialCount` 及紧凑的策略与白化 provenance。Quick 结果中的 `AlgorithmInfo` 也是紧凑摘要，不持久化完整白化矩阵、逆算子或其他大型 solver 中间量。
+
 ## 项目结构
 
 ```

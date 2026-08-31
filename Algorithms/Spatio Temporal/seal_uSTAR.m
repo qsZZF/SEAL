@@ -31,7 +31,7 @@ function [Source_Estimate, Parameters] = seal_uSTAR(Data, L, sourceSpaceInfo, va
 %       'NumTBFs' (integer): Number of TBFs to extract from data via SVD
 %                            if 'InitialTBFs' is not provided. Default: 4.
 %       'MaxIterations' (integer): Maximum iterations for the core STAR algorithm. Default: 50.
-%       'Tolerance' (double): Convergence tolerance for the cost function. Default: 1e-4.
+%       'Tolerance' (double): Convergence tolerance for the cost function. Default: 1e-6.
 %       'RunAlgorithm' (string): Algorithm type, 'STAR'/'sSTARTS'. Default:'STAR'.
 %       'PriorType' (string): Prior type, 'Laplacian'/'LAURA'. Default:'Laplacian'.
 %       'NumOrientations' (integer): Orientations per location (nd). Default: 1.
@@ -46,6 +46,11 @@ function [Source_Estimate, Parameters] = seal_uSTAR(Data, L, sourceSpaceInfo, va
 %           .FinalW (matrix): Spatial weights (for STAR mode).
 %           .FinalPhi (matrix): Temporal basis functions (for STAR mode).
 %           .FinalE (matrix): Residual source component (for STAR mode).
+%           .CostHistory (vector): Finite free-energy history, or a terminal
+%                                  NaN when numerical evaluation fails.
+%           .Converged (logical): True only after a finite tolerance test.
+%           .NumIterationsPerformed (integer): Number of attempted VB updates.
+%           .NumericalStatus (char): Reason for convergence or termination.
 %
 %   Reference: Feng et al. (2022). "u-STAR: a novel framework for
 %              spatio-temporal E/MEG source imaging optimized by microstates".
@@ -134,7 +139,12 @@ if isempty(MSmap)
         
     Parameters.FinalW = star_params.W;
     Parameters.FinalPhi = star_params.Phi;
-    Parameters.CostHistory = star_params.cost;
+    Parameters.CostHistory = star_params.CostHistory;
+    Parameters.Converged = star_params.Converged;
+    Parameters.NumIterationsPerformed = ...
+        star_params.NumIterationsPerformed;
+    Parameters.NumericalStatus = star_params.NumericalStatus;
+    Parameters.RelativeChange = star_params.RelativeChange;
     
 else
     %% --- u-STAR Mode ---
@@ -152,6 +162,10 @@ else
     segment_boundaries = [find(tmark), nSamp + 1];
     
     Parameters.SegmentResults = cell(length(segment_boundaries) - 1, 1);
+    segmentCostHistories = cell(length(segment_boundaries) - 1, 1);
+    segmentConverged = false(length(segment_boundaries) - 1, 1);
+    segmentIterations = zeros(length(segment_boundaries) - 1, 1);
+    segmentStatuses = cell(length(segment_boundaries) - 1, 1);
     fprintf('Found %d microstate segments. Processing each segment...\n', length(segment_boundaries) - 1);
     
     % 3. Process each segment
@@ -177,6 +191,34 @@ else
         end       
         Source_Estimate(:, start_idx:end_idx) = S_seg;
         Parameters.SegmentResults{i_seg} = seg_params;
+        segmentCostHistories{i_seg} = ...
+            reshape(seg_params.CostHistory, 1, []);
+        segmentConverged(i_seg) = ...
+            valid_convergence_flag(seg_params.Converged);
+        segmentIterations(i_seg) = ...
+            double(seg_params.NumIterationsPerformed);
+        segmentStatuses{i_seg} = char(seg_params.NumericalStatus);
+    end
+
+    Parameters.SegmentCostHistories = segmentCostHistories;
+    if isempty(segmentCostHistories)
+        Parameters.CostHistory = [];
+    else
+        Parameters.CostHistory = [segmentCostHistories{:}];
+    end
+    Parameters.NumIterationsPerformed = sum(segmentIterations);
+    Parameters.Converged = ...
+        ~isempty(segmentConverged) && all(segmentConverged);
+    if Parameters.Converged
+        Parameters.NumericalStatus = 'converged';
+    elseif any(cellfun(@(value) ...
+            contains(value, 'nonfinite') || ...
+            contains(value, 'non_spd'), segmentStatuses))
+        Parameters.NumericalStatus = ...
+            'one_or_more_segments_nonfinite';
+    else
+        Parameters.NumericalStatus = ...
+            'one_or_more_segments_nonconverged';
     end
     
     % 4. Apply final smoothing filter
@@ -201,6 +243,20 @@ function [S, par] = run_paper_sSTARTS(L, B, sourceSpaceInfo, opts)
     par.Phi = result.TemporalBasisFunctions;
     par.E = result.EstimatedNoise;
     par.cost = result.CostHistory;
+    par.CostHistory = result.CostHistory;
+    par.Converged = valid_convergence_flag(result.Converged);
+    par.NumIterationsPerformed = ...
+        double(result.NumIterationsPerformed);
+    par.RelativeChange = result.RelativeChange;
+    if any(~isfinite(result.CostHistory))
+        par.NumericalStatus = 'nonfinite_cost';
+    elseif par.Converged
+        par.NumericalStatus = 'converged';
+    elseif result.NumIterationsPerformed >= opts.MaxIterations
+        par.NumericalStatus = 'maximum_iterations_reached';
+    else
+        par.NumericalStatus = 'stopped_without_convergence';
+    end
     par.sSTARTSParameters = result;
 end
 
@@ -239,10 +295,24 @@ diagCk = zeros(numW, 1);
 E = zeros(nSource, nSamp);
 active_dipole_indices = 1:nSource;
 prune = [1e-6, 1e-1];
-cost = 0;
 costlist = [];
+converged = false;
+relativeChange = inf;
+numericalStatus = 'maximum_iterations_reached';
+numIterationsPerformed = 0;
 
 for iter = 1:maxIter
+    numIterationsPerformed = iter;
+    if ~all_finite_numeric( ...
+            Phi, W, W_t, C_phi, alpha, gamma, ...
+            lambda, C_noise, E, F) || ...
+            any(alpha <= 0) || any(gamma <= 0) || ...
+            any(lambda <= 0)
+        costlist(end + 1) = NaN; %#ok<AGROW>
+        numericalStatus = 'nonfinite_internal_state';
+        break;
+    end
+
     % Pruning steps (Group Structure safely preserved due to grouped gammas)
     active_tbfs = 1./alpha > (max(1./alpha) * prune(2));
     if ~all(active_tbfs) && any(active_tbfs)
@@ -274,8 +344,10 @@ for iter = 1:maxIter
     
     % E-Step: Update Temporal Basis Phi
     LW = L * W;
-    C_p_inv = (LW.'/C_noise*LW + diag(alpha+diagCk));
-    C_phi = pinv(C_p_inv);
+    C_p_inv = stabilize_spd( ...
+        LW.'/C_noise*LW + diag(alpha+diagCk), cwkReg);
+    C_phi = right_solve_spd(eye(numW), C_p_inv);
+    C_phi = stabilize_spd(C_phi, cwkReg);
     Phi = C_phi * LW.' / C_noise * (B - L*E);
     
     % E-Step: Update Residual E
@@ -323,24 +395,80 @@ for iter = 1:maxIter
     C_noise = diag(max(1e-6, res/nSamp));
     
     % Cost Function
+    if ~all_finite_numeric( ...
+            W, W_t, Phi, C_phi, E, E_t, ...
+            gamma, lambda, alpha, C_noise, LW, FAF) || ...
+            any(alpha <= 0) || any(gamma <= 0) || ...
+            any(lambda <= 0) || any(diag(C_noise) <= 0)
+        costlist(end + 1) = NaN; %#ok<AGROW>
+        numericalStatus = 'nonfinite_internal_state';
+        break;
+    end
+
     tempk = 0;
     temp = 0;
+    validCostComponents = true;
     FAF = F.*repmat(1./gamma',nSensor,1)* F.';
     for k = 1:numW
         x = (Phi(k,:)*Phi(k,:).')+nSamp*C_phi(k,k);
+        if ~(isreal(x) && isfinite(x) && x > 0)
+            validCostComponents = false;
+            break;
+        end
         C_wk = stabilize_spd(FAF+C_noise/x, cwkReg);
-        
+        [logDetCwk, validLogDet] = ...
+            stable_spd_logdet(C_wk, cwkReg);
+        if ~validLogDet
+            validCostComponents = false;
+            break;
+        end
         temp = temp + W(:,k).'.*gamma.'*W(:,k);
-        tempk = tempk + chol_logdet(C_wk) + log(x)*nSensor;
+        tempk = tempk + logDetCwk + log(x)*nSensor;
     end
-    cost_old = cost;
-    
-    cost = -trace((B-L*W*Phi-L*E)'/C_noise*(B-L*W*Phi-L*E))+nSamp*trace(LW.'/C_noise*LW*C_phi)+nSamp*(sum(log(alpha))+log(det(C_phi)))-nSamp*(log(det(C_e)))...
-        -temp-trace(E_t.'.*repmat(lambda',nSamp,1)*E_t)-tempk-nSamp*(chol_logdet(C_noise*2*pi));
-    
-    costlist = [costlist, cost];
-    
-    if abs((cost - cost_old)/cost) < epsilon && iter > 1
+
+    [logDetCphi, validCphi] = ...
+        stable_spd_logdet(C_phi, cwkReg);
+    [logDetCe, validCe] = stable_spd_logdet(C_e, cwkReg);
+    [logDetCnoise, validCnoise] = ...
+        stable_spd_logdet(C_noise, cwkReg);
+    validCostComponents = validCostComponents && ...
+        validCphi && validCe && validCnoise && ...
+        all_finite_numeric(temp, tempk);
+    if ~validCostComponents
+        costlist(end + 1) = NaN; %#ok<AGROW>
+        numericalStatus = 'non_spd_internal_covariance';
+        break;
+    end
+
+    residual = B - L*W*Phi - L*E;
+    cost = -trace(residual'/C_noise*residual) ...
+        + nSamp*trace(LW.'/C_noise*LW*C_phi) ...
+        + nSamp*(sum(log(alpha)) + logDetCphi) ...
+        - nSamp*logDetCe ...
+        - temp ...
+        - trace(E_t.'.*repmat(lambda',nSamp,1)*E_t) ...
+        - tempk ...
+        - nSamp*(logDetCnoise + nSensor*log(2*pi));
+
+    if ~(isreal(cost) && isfinite(cost))
+        costlist(end + 1) = NaN; %#ok<AGROW>
+        numericalStatus = 'nonfinite_cost';
+        break;
+    end
+    cost = double(real(cost));
+    costlist(end + 1) = cost; %#ok<AGROW>
+
+    if numel(costlist) > 1 && isfinite(costlist(end - 1))
+        relativeChange = abs(cost - costlist(end - 1)) / ...
+            max(1, abs(cost));
+    else
+        relativeChange = inf;
+    end
+
+    if iter > 1 && isfinite(relativeChange) && ...
+            relativeChange < epsilon
+        converged = true;
+        numericalStatus = 'converged';
         break;
     end
 end
@@ -350,6 +478,11 @@ par.W = W;
 par.Phi = Phi;
 par.E = E;
 par.cost = costlist;
+par.CostHistory = costlist;
+par.Converged = converged;
+par.NumIterationsPerformed = numIterationsPerformed;
+par.RelativeChange = relativeChange;
+par.NumericalStatus = numericalStatus;
 end
 
 function [S, par] = run_sSTARTS_legacy(L, B, M, opts) %#ok<DEFNU>
@@ -475,9 +608,14 @@ for iter = 1:maxIter
         tempbw = tempbw + FAF - right_solve_spd(FAF, C_wk) * FAF;
     end
     cost_old = cost;
-    
+
+    [logDetCphi, validCphi] = ...
+        stable_spd_logdet(C_phi, cwkReg);
+    if ~validCphi
+        logDetCphi = NaN;
+    end
     cost = -trace((B-LW*Phi)'/C_noise*(B-LW*Phi))-temp-tempk-nSamp*trace(CR*C_phi)...
-        +nSamp*(sum(log(alpha))+log(det((C_phi))))-nSamp*chol_logdet((C_noise*2*pi));
+        +nSamp*(sum(log(alpha))+logDetCphi)-nSamp*chol_logdet((C_noise*2*pi));
     costlist = [costlist,cost];
     
     if abs((cost-cost_old)/cost)<epsilon
@@ -520,11 +658,17 @@ for tr = 1:T
 end
 end
 
-function Areg = stabilize_spd(A, relReg)
+function [Areg, isPositiveDefinite] = stabilize_spd(A, relReg)
 % Symmetrize and diagonal-load a covariance-like matrix before solves.
 A = full((A + A') / 2);
 n = size(A, 1);
-scale = trace(A) / max(n, 1);
+isPositiveDefinite = false;
+if isempty(A) || size(A, 2) ~= n || any(~isfinite(A(:)))
+    Areg = A;
+    return;
+end
+
+scale = real(trace(A)) / max(n, 1);
 if ~isfinite(scale) || scale <= 0
     scale = norm(A, 'fro') / max(n, 1);
 end
@@ -537,12 +681,23 @@ Areg = A + jitter * eye(n);
 
 [~, p] = chol(Areg);
 tries = 0;
-while p ~= 0 && tries < 6
+while p ~= 0 && tries < 8
     jitter = jitter * 10;
     Areg = A + jitter * eye(n);
     [~, p] = chol(Areg);
     tries = tries + 1;
 end
+if p ~= 0
+    eigenvalues = eig(A);
+    minimumEigenvalue = min(real(eigenvalues));
+    if isfinite(minimumEigenvalue)
+        jitter = max(jitter, ...
+            -minimumEigenvalue + max(relReg * scale, eps(scale)));
+        Areg = A + jitter * eye(n);
+        [~, p] = chol(Areg);
+    end
+end
+isPositiveDefinite = p == 0 && all(isfinite(Areg(:)));
 end
 
 function X = right_solve_spd(A, B)
@@ -555,15 +710,65 @@ else
 end
 end
 
-function [logDet, err] = chol_logdet(A)
-% Calculates the log-determinant of a symmetric positive definite matrix
-% using Cholesky factorization to avoid underflow/overflow.
-[R, err] = chol(A);
-if err ~= 0
-    logDet = -inf;
-else
-    logDet = 2 * sum(log(diag(R)));
+function [logDet, isValid] = stable_spd_logdet(A, relReg)
+% Compute log(det(A)) without forming det(A).
+logDet = NaN;
+isValid = false;
+if ~(isnumeric(A) && ismatrix(A) && ...
+        size(A, 1) == size(A, 2) && ~isempty(A)) || ...
+        any(~isfinite(A(:)))
+    return;
 end
+
+A = full((A + A') / 2);
+[R, p] = chol(A);
+if p ~= 0
+    [A, isPositiveDefinite] = stabilize_spd(A, relReg);
+    if ~isPositiveDefinite
+        return;
+    end
+    [R, p] = chol(A);
+end
+
+diagonal = real(diag(R));
+if p ~= 0 || any(~isfinite(diagonal)) || any(diagonal <= 0)
+    return;
+end
+logDet = 2 * sum(log(diagonal));
+isValid = isreal(logDet) && isfinite(logDet);
+if isValid
+    logDet = double(real(logDet));
+else
+    logDet = NaN;
+end
+end
+
+function [logDet, err] = chol_logdet(A)
+% Backward-compatible wrapper used by the retained legacy implementation.
+[logDet, isValid] = stable_spd_logdet(A, 1e-10);
+err = double(~isValid);
+end
+
+function tf = all_finite_numeric(varargin)
+% True only when every numeric internal quantity is real and finite.
+tf = true;
+for valueIndex = 1:nargin
+    value = varargin{valueIndex};
+    if ~isnumeric(value) || ~isreal(value) || ...
+            any(~isfinite(value(:)))
+        tf = false;
+        return;
+    end
+end
+end
+
+function tf = valid_convergence_flag(value)
+% Accept only an explicit finite logical/numeric true value.
+validLogical = islogical(value) && isscalar(value);
+validNumeric = isnumeric(value) && isreal(value) && ...
+    isscalar(value) && isfinite(value) && ...
+    ismember(double(value), [0, 1]);
+tf = (validLogical || validNumeric) && double(value) == 1;
 end
 
 function L = reject_segments(X,A,opts)

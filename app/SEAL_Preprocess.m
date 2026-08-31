@@ -219,6 +219,63 @@ classdef SEAL_Preprocess < matlab.apps.AppBase
             app.LaplacianPanel.Visible='off';
         end
 
+        function scaleDescendantPositions(app, parent, layoutScale)
+            % Scale only UI component geometry.  UIAxes children are text
+            % objects with data-coordinate positions and must not be scaled.
+            children = parent.Children;
+            for child = children'
+                if isprop(child, 'Position')
+                    position = child.Position;
+                    if numel(position) == 4
+                        child.Position = position .* layoutScale;
+                    end
+                end
+                if isprop(child, 'Children') && ~isa(child, 'matlab.ui.control.UIAxes')
+                    app.scaleDescendantPositions(child, layoutScale);
+                end
+            end
+        end
+
+        function applyScaledLayoutCorrections(app, layoutScale)
+            % Correct the original one-pixel collisions while retaining the
+            % uniformly scaled dimensions of controls and their content.
+            app.FrequencydomainFilteringPanel.Position = layoutScale .* [1 243 259 289];
+            app.SpatialFilteringPanel.Position = layoutScale .* [262 243 366 289];
+            app.SpectrumPanel.Position = layoutScale .* [1 1 627 240];
+            app.ICAPanel.Position = layoutScale .* [630 283 435 248];
+
+            app.MethodsButtonGroup.Position = layoutScale .* [1 154 364 118];
+            app.ICAButton.Position = layoutScale .* [95 75 112 23];
+            app.RereferenceButton.Position = layoutScale .* [95 51 167 22];
+            app.InterpolateButton.Position = layoutScale .* [95 27 120 22];
+            app.LaplacianButton.Position = layoutScale .* [95 3 113 22];
+            app.ICAButton.FontSize = 16 * layoutScale;
+            app.RereferenceButton.FontSize = 16 * layoutScale;
+            app.InterpolateButton.FontSize = 16 * layoutScale;
+            app.LaplacianButton.FontSize = 16 * layoutScale;
+            app.ERPrelatedPanel.Position = layoutScale .* [0 0 365 152];
+            app.UIAxes.Position = layoutScale .* [2 0 623 220];
+
+            app.TimeFrequencyDecompositionPanel.Position = layoutScale .* [630 1 435 530];
+            app.RereferencingPanel.Position = layoutScale .* [630 1 435 530];
+            app.InterpolatePanel.Position = layoutScale .* [630 1 435 530];
+            app.LaplacianPanel.Position = layoutScale .* [630 1 435 530];
+            app.TimeFrequencyDecompositionPanel.Visible = 'off';
+            app.RereferencingPanel.Visible = 'off';
+            app.InterpolatePanel.Visible = 'off';
+            app.LaplacianPanel.Visible = 'off';
+
+            app.toLabel.Position = layoutScale .* [270 200 15 22];
+            app.A1Label.Position = layoutScale .* [226 78 112 22];
+            app.A1A2Label.Position = layoutScale .* [226 54 130 22];
+            app.AverageLabel.Position = layoutScale .* [226 30 95 22];
+            app.orA1A2Label.Position = layoutScale .* [226 6 146 22];
+            app.SingleelectrodereferenceLabel.Position = layoutScale .* [18 78 146 22];
+            app.DualelectrodereferenceLabel.Position = layoutScale .* [18 54 138 22];
+            app.AveragereferenceLabel.Position = layoutScale .* [18 30 104 22];
+            app.AverageofspecificchannelgroupsLabel.Position = layoutScale .* [18 6 193 22];
+        end
+
         function ica = runICA_FromGUI(app, data3d, alg, cmdopt_str, doReorder, chan_text)%需要EEGLAB中的runica和bunica函数
             % data3d: 通道 × 时间 × 试次
 
@@ -687,28 +744,30 @@ classdef SEAL_Preprocess < matlab.apps.AppBase
         function frequencydominSetbuttenPushed(app, event)
             app.closeall();
             app.TimeFrequencyDecompositionPanel.Visible='on';
-            app.TimeFrequencyDecompositionPanel.Position=[628 1 439 531];
+            layoutScale = app.UIFigure.Position(4) / 532;
+            app.TimeFrequencyDecompositionPanel.Position = layoutScale .* [630 1 435 530];
         end
 
         % Selection changed function: MethodsButtonGroup
         function MethodsButtonGroupSelectionChanged(app, event)
             selectedButton = app.MethodsButtonGroup.SelectedObject;
             app.closeall();
+            layoutScale = app.UIFigure.Position(4) / 532;
             if selectedButton==app.ICAButton
                 app.ICAPanel.Visible='on';
-                app.ICAPanel.Position=[628 312 438 221];
+                app.ICAPanel.Position = layoutScale .* [630 283 435 248];
             end
             if  selectedButton==app.RereferenceButton
                 app.RereferencingPanel.Visible='on';
-                app.RereferencingPanel.Position=[628 1 439 531];
+                app.RereferencingPanel.Position = layoutScale .* [630 1 435 530];
             end
             if  selectedButton==app.InterpolateButton
                 app.InterpolatePanel.Visible='on';
-                app.InterpolatePanel.Position=[628 1 439 531];
+                app.InterpolatePanel.Position = layoutScale .* [630 1 435 530];
             end
             if  selectedButton==app.LaplacianButton
                 app.LaplacianPanel.Visible='on';
-                app.LaplacianPanel.Position=[628 1 439 531];
+                app.LaplacianPanel.Position = layoutScale .* [630 1 435 530];
             end
         end
 
@@ -2133,9 +2192,15 @@ classdef SEAL_Preprocess < matlab.apps.AppBase
         % Create UIFigure and components
         function createComponents(app)
 
+            % H is the main GUI height. Keep the original 1066:532 aspect
+            % ratio, then correct only pre-existing layout collisions.
+            H = 558;
+            layoutScale = H / 532;
+
             % Create UIFigure and hide until all components are created
             app.UIFigure = uifigure('Visible', 'off');
-            app.UIFigure.Position = [100 100 1066 532];
+            app.UIFigure.Position = [100 100 1066 * layoutScale H];
+            app.UIFigure.Resize = 'off';
             app.UIFigure.Name = 'MATLAB App';
             app.UIFigure.CloseRequestFcn = createCallbackFcn(app, @UIFigureCloseRequest, true);
 
@@ -2751,6 +2816,9 @@ classdef SEAL_Preprocess < matlab.apps.AppBase
             app.LapMEditField = uieditfield(app.LaplacianPanel, 'numeric');
             app.LapMEditField.Position = [269 457 100 22];
             app.LapMEditField.Value = 4;
+
+            app.scaleDescendantPositions(app.UIFigure, layoutScale);
+            app.applyScaledLayoutCorrections(layoutScale);
 
             % Show the figure after all components are created
             app.UIFigure.Visible = 'on';

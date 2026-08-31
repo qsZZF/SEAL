@@ -248,7 +248,15 @@ classdef SessionNode < BaseNode
             resultNode.path = datapath;
             resultNode.sessionpath = obj.path;
             obj.addChild(resultNode);
-            resultNode.save();
+            try
+                resultNode.save();
+            catch exception
+                obj.removeChild(resultNode);
+                if isfile(resultNode.infoFile)
+                    delete(resultNode.infoFile);
+                end
+                rethrow(exception);
+            end
             node = resultNode;
         end
 

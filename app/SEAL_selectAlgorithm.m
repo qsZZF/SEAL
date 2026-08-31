@@ -3,9 +3,6 @@ classdef SEAL_selectAlgorithm < matlab.apps.AppBase
     % Properties that correspond to app components
     properties (Access = public)
         UIFigure                       matlab.ui.Figure
-        LoadPriorButton                matlab.ui.control.Button
-        SelectPriorButton              matlab.ui.control.Button
-        GridLayout                     matlab.ui.container.GridLayout
         GeneralSettingsPanel           matlab.ui.container.Panel
         NoiseWhiteningDropDown         matlab.ui.control.DropDown
         NoiseWhiteningDropDown_2Label  matlab.ui.control.Label
@@ -14,42 +11,6 @@ classdef SEAL_selectAlgorithm < matlab.apps.AppBase
         DepthWeightingEditFieldLabel   matlab.ui.control.Label
         AlgorithmsPanel                matlab.ui.container.Panel
         AlgorithmsTree                 matlab.ui.container.CheckBoxTree
-        MinimumL2_NormNode             matlab.ui.container.TreeNode
-        MNENode                        matlab.ui.container.TreeNode
-        LOGURANode                     matlab.ui.container.TreeNode
-        dSPMNode                       matlab.ui.container.TreeNode
-        sLORETANode                    matlab.ui.container.TreeNode
-        eLORETANode                    matlab.ui.container.TreeNode
-        LORETANode                     matlab.ui.container.TreeNode
-        LAURANode                      matlab.ui.container.TreeNode
-        BeamformerNode                 matlab.ui.container.TreeNode
-        LCMVNode                       matlab.ui.container.TreeNode
-        MCMVNode                       matlab.ui.container.TreeNode
-        SparsemodelNode                matlab.ui.container.TreeNode
-        Lq_ADMMNode                    matlab.ui.container.TreeNode
-        ChampagneNode                  matlab.ui.container.TreeNode
-        BlkChamNode                    matlab.ui.container.TreeNode
-        TSChamNode                     matlab.ui.container.TreeNode
-        SmoothChamNode                 matlab.ui.container.TreeNode
-        IRESNode                       matlab.ui.container.TreeNode
-        FOCUSSNode                     matlab.ui.container.TreeNode
-        SpatioTemporalNode             matlab.ui.container.TreeNode
-        MxNENode                       matlab.ui.container.TreeNode
-        irMxNENode                     matlab.ui.container.TreeNode
-        SISSY_L21Node                  matlab.ui.container.TreeNode
-        VSSI_LpNode                    matlab.ui.container.TreeNode
-        TFMxNENode                     matlab.ui.container.TreeNode
-        DebiasedGroupLassoNode         matlab.ui.container.TreeNode
-        dSPNNode                       matlab.ui.container.TreeNode
-        FastIRESNode                   matlab.ui.container.TreeNode
-        STOUTNode                      matlab.ui.container.TreeNode
-        dMAPNode                       matlab.ui.container.TreeNode
-        BESTIESNode                    matlab.ui.container.TreeNode
-        SISTBFNode                     matlab.ui.container.TreeNode
-        uSTARNode                      matlab.ui.container.TreeNode
-        STARTSNode                     matlab.ui.container.TreeNode
-        sSTARTSNode                    matlab.ui.container.TreeNode
-        VSSI_GGDNode                   matlab.ui.container.TreeNode
         ContextMenu                    matlab.ui.container.ContextMenu
         ImportDataMenu                 matlab.ui.container.Menu
     end
@@ -267,9 +228,22 @@ end
                 end
             end
         end
-        function results = deal_results(app ,Source)%  3V*T 数据降维 -> V*T
-            temp = reshape(Source, 3, [], size(Source, 2));
-            results = squeeze(sqrt(sum(temp.^2, 1)));    % 沿第一维（3行）计算平方和
+
+        function populateAlgorithmsTreeFromCatalog(app)
+            treeModel = seal_buildAlgorithmTreeModel();
+
+            for categoryIndex = 1:numel(treeModel.Categories)
+                category = treeModel.Categories(categoryIndex);
+                categoryNode = uitreenode(app.AlgorithmsTree, ...
+                    'Text', char(category.Text));
+
+                for algorithmIndex = 1:numel(category.Children)
+                    algorithm = category.Children(algorithmIndex);
+                    uitreenode(categoryNode, ...
+                        'Text', char(algorithm.Text), ...
+                        'NodeData', char(algorithm.NodeData));
+                end
+            end
         end
 
         function STARTSNumTBFsEditFieldValueChanged(app,~)
@@ -552,13 +526,10 @@ end
         end
 
 
-        function out = postProcess(app, S, nO)
-            % 3 方向分量降维到 1
-            if nO == 1
-                out = S;
-            else
-                out = app.deal_results(S);
-            end
+        function [out, projectionInfo] = postProcess(~, S, runResult)
+            % 按 registry 输出契约将分量级结果投影到位置级结果。
+            [out, projectionInfo] = seal_projectSourceToLocations( ...
+                S, runResult.OutputMetadata);
         end
 
         function timeVector = getCurrentDataTimeVector(app, nTime)
@@ -1208,29 +1179,6 @@ end
             end
         end
 
-        function [W, Cov_reg, rankNoise, condNumber] = brainstormRegWhitener(app, Cov_n, noiseReg)
-            Cov_n = (double(Cov_n) + double(Cov_n)') / 2;
-            [U_C, S_C] = svd(Cov_n, 'econ');
-            eigVals = diag(S_C);
-            if isempty(eigVals) || eigVals(1) <= 0
-                error('SEAL:Whitening:InvalidNoiseCov', '噪声协方差矩阵没有正特征值。');
-            end
-
-            noiseStd = sqrt(eigVals);
-            tol = length(noiseStd) * eps(single(noiseStd(1)));
-            rankNoise = sum(noiseStd > tol);
-            U_keep = U_C(:, 1:rankNoise);
-            noiseStd = noiseStd(1:rankNoise);
-
-            ridgeFactor = mean(eigVals) * noiseReg;
-            Cov_reg = U_keep * diag(noiseStd.^2) * U_keep' + ridgeFactor * eye(size(Cov_n,1));
-            W = U_keep * diag(1 ./ sqrt(noiseStd.^2 + ridgeFactor)) * U_keep';
-
-            regEig = eig((Cov_reg + Cov_reg') / 2);
-            posEig = regEig(regEig > 0);
-            condNumber = max(posEig) / min(posEig);
-        end
-
         function depthLeadfield = getMneDepthLeadfield(app, nCh, nSources)
             depthLeadfield = [];
             if isempty(app.protocolNode) || isempty(app.protocolNode.leadfieldNode) || ...
@@ -1266,554 +1214,69 @@ end
             end
         end
 
-        function [W, R_white, info] = computeWhitener(app, X, strategy)
-            % COMPUTEWHITENER  根据 NoiseStrategy 计算白化矩阵 W
-            %   X        : 传感器数据 nCh x nT
-            %   strategy : 'brainstorm' | 'identity' | 'baseline' | 'data_cov' | 'pass_through'
-            %
-            % 返回:
-            %   W        : nCh x nCh 白化矩阵。满足 W * Cov_n * W' ≈ I
-            %   R_white  : 白化后算法应传入的 NoiseCovariance (通常是 I)
-            %   info     : 结构体,记录实际使用的策略、baseline 长度、条件数等
-
-            nCh = size(X, 1);
-            info = struct('strategy', strategy, 'baselineSamples', 0, ...
-                'condNumber', NaN, 'rankDeficient', false);
-
-            switch lower(strategy)
-
-                case {'brainstorm', 'brainstorm_reg'}
-                    Cov_n = app.resolveNoiseCovariance(nCh);
-                    if isempty(Cov_n)
-                        baselineLen = min(90, size(X, 2));
-                        warning('SEAL:Whitening:NoBrainstormCov', ...
-                            '未找到 Brainstorm 噪声协方差,已回退到 baseline 前 %d 个采样点', baselineLen);
-                        if baselineLen < 2
-                            warning('SEAL:Whitening:BaselineTooShort', ...
-                                'Baseline length (%d) too short; falling back to identity.', baselineLen);
-                            W       = eye(nCh);
-                            R_white = eye(nCh);
-                            info.strategy = 'brainstorm_fallback_identity';
-                            info.source = 'fallback_identity';
-                            return;
-                        end
-                        if baselineLen < nCh
-                            warning('SEAL:Whitening:RankDeficient', ...
-                                'Baseline length (%d) < channels (%d); covariance will be regularized.', ...
-                                baselineLen, nCh);
-                            info.rankDeficient = true;
-                        end
-                        Bpre  = X(:, 1:baselineLen);
-                        Bpre  = Bpre - mean(Bpre, 2);
-                        Cov_n = (Bpre * Bpre') / max(baselineLen - 1, 1);
-                        info.strategy = 'brainstorm_fallback_baseline';
-                        info.source = 'fallback_baseline_first90';
-                        info.baselineSamples = baselineLen;
-                    else
-                        [W, ~, rankNoise, condNumber] = app.brainstormRegWhitener(Cov_n, 0.1);
-                        R_white = eye(nCh);
-                        info.source = 'brainstorm_reg_noise_cov';
-                        info.noiseReg = 0.1;
-                        info.rankDeficient = rankNoise < nCh;
-                        info.rankNoise = rankNoise;
-                        info.condNumber = condNumber;
-                        return;
-                    end
-
-                case 'identity'
-                    % 不做白化,等价于假设噪声已经是单位阵
-                    W       = eye(nCh);
-                    R_white = eye(nCh);
-                    return;
-
-                case 'pass_through'
-                    % 不动数据,让算法内部自己处理噪声(传空矩阵)
-                    W       = eye(nCh);
-                    R_white = [];
-                    return;
-
-                case 'precomputed'
-                    
-                        Cov_n = app.resolveNoiseCovariance(nCh);
-                    
-                    if isempty(Cov_n)
-                        warning('SEAL:Whitening:NoPrecomputedCov', ...
-                            '未找到预计算的 NoiseCovMat/NoiseCovariance.mat,已回退到 identity');
-                        W       = eye(nCh);
-                        R_white = eye(nCh);
-                        info.source = 'fallback_identity';
-                        return;
-                    end
-
-                    if ~isequal(size(Cov_n), [nCh, nCh])
-                        warning('SEAL:Whitening:SizeMismatch', ...
-                            '预计算 NoiseCovMat 尺寸 (%dx%d) 与当前数据通道数 (%d) 不匹配,已回退到 identity', ...
-                            size(Cov_n,1), size(Cov_n,2), nCh);
-                        W       = eye(nCh);
-                        R_white = eye(nCh);
-                        info.source = 'fallback_identity';
-                        return;
-                    end
-
-                    fprintf('[Whitening] 使用预计算的 NoiseCovMat\n');
-                    info.source = 'precomputed';
-
-                case 'baseline'
-                    % 用刺激前 baseline 估计噪声协方差
-                    % 默认用前 90 个采样点;若不足则用全部
-                    baselineLen = min(90, size(X, 2));
-                    if baselineLen < nCh
-                        warning('SEAL:Whitening:RankDeficient', ...
-                            'Baseline length (%d) < channels (%d); covariance will be regularized.', ...
-                            baselineLen, nCh);
-                        info.rankDeficient = true;
-                    end
-                    Bpre  = X(:, 1:baselineLen);
-                    Bpre  = Bpre - mean(Bpre, 2);
-                    Cov_n = (Bpre * Bpre') / max(baselineLen - 1, 1);
-                    info.baselineSamples = baselineLen;
-
-                case 'data_cov'
-                    % 用整段数据估协方差(只在无 baseline 时用,会把信号当噪声)
-                    Xc    = X - mean(X, 2);
-                    Cov_n = (Xc * Xc') / max(size(X,2) - 1, 1);
-
-                otherwise
-                    warning('SEAL:Whitening:UnknownStrategy', ...
-                        'Unknown NoiseStrategy "%s", falling back to identity.', strategy);
-                    W       = eye(nCh);
-                    R_white = eye(nCh);
-                    return;
+        function execution = runOneAlgorithm( ...
+                app, algName, X, L, C, R, Eye_N, nO, prm, cancelCheck)
+            % 通过共享执行策略一次运行一个算法；trial 由 runner 处理。
+            if nargin < 10 || isempty(cancelCheck)
+                cancelCheck = @() false;
             end
 
-            % --- 对称化 + SVD + 特征值下限截断 ---
-            Cov_n = (Cov_n + Cov_n') / 2;
-            [U_C, S_C] = svd(Cov_n);
-            s = diag(S_C);
-
-            if isempty(s) || ~isfinite(s(1)) || s(1) <= 0
-                warning('SEAL:Whitening:InvalidCovariance', ...
-                    'Noise covariance has no positive finite eigenvalue; falling back to identity.');
-                W       = eye(nCh);
-                R_white = eye(nCh);
-                info.source = 'fallback_identity_invalid_cov';
-                info.condNumber = NaN;
-                return;
-            end
-
-            sMax       = s(1);
-            rankTol    = max(size(Cov_n)) * eps(sMax);
-            rankNoise  = sum(s > rankTol);
-            lowerBound = sMax * 1e-6;
-            s(s < lowerBound) = lowerBound;
-
-            W        = diag(1 ./ sqrt(s)) * U_C';
-            R_white  = eye(nCh);
-            info.rankNoise = rankNoise;
-            info.rankDeficient = info.rankDeficient || rankNoise < nCh;
-            info.condNumber = sMax / s(end);
-        end
-
-function S = runOneAlgorithm(app, algName, X, L, C, R, Eye_N, nO, prm, toLog, cancelCheck)
-    % 单次调用某个算法，返回原始 S（3*nSrc x nT 或 nSrc x nT）
-    % 后处理（降维）和保存由调用方统一处理。
-    if nargin < 11 || isempty(cancelCheck)
-        cancelCheck = @() false;
-    end
-    S = [];
-    switch algName
-
-        % ---------- Minimum L2 Norm ----------
-        case 'MNE'
-            if ~isfield(prm, 'RegularizationParameter') || isempty(prm.RegularizationParameter)
-                prm.RegularizationParameter = 1/3;
-            end
-            if ~isfield(prm, 'sourceCovariance') || isempty(prm.sourceCovariance)
-                prm.sourceCovariance = 'brainstorm_depth';
-            end
-            depthLeadfield = [];
-            useBrainstormDepth = (ischar(prm.sourceCovariance) || isstring(prm.sourceCovariance)) && ...
-                strcmpi(char(string(prm.sourceCovariance)), 'brainstorm_depth');
-            if useBrainstormDepth
-                nSources = size(L, 2) / nO;
-                depthLeadfield = app.getMneDepthLeadfield(size(L, 1), nSources);
-            end
-            [S,~] = seal_MNE(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'SourceCovariance',        prm.sourceCovariance, ...
-                'DepthWeightExp',          app.DepthWeightExp, ...
-                'DepthWeightLimit',        10, ...
-                'DepthLeadfield',          depthLeadfield, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'dSPM'
-            [S,~] = seal_dSPM(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'sLORETA'
-            [S,~] = seal_sLORETA(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'eLORETA'
-            [S,~] = seal_eLORETA(X, L, ...
-                'SourceCovariance', prm.sourceCovariance, ...
-                'MaxIterations',    prm.MaxIterations, ...
-                'Tolerance',        prm.Tolerance, ...
-                'NoiseCovariance',  R, ...
-                'NumOrientations',  nO);
-
-        case 'LORETA'
-            [S,~] = seal_LORETA(X, L, C, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'DepthWeightingExponent',  prm.DepthWeightingExponent, ...
-                'LaplacianRegFactor',      prm.LaplacianRegFactor, ...
-                'SourceCovariance',        prm.sourceCovariance, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'LAURA'
-            [S,~] = seal_LAURA(X, L, C, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'DepthWeightingExponent',  prm.DepthWeightingExponent, ...
-                'Exponent_e_LAURA',        prm.Exponent_e_LAURA, ...
-                'MaxNeighborsN_LAURA',     prm.MaxNeighborsN_LAURA, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'LOGURA'
-            [S,~] = seal_LOGURA(X, L, C, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'DepthWeightingExponent',  prm.DepthWeightingExponent, ...
-                'Exponent_e_LOGURA',       prm.Exponent_e_LOGURA, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        % ---------- Sparse Model ----------
-        case 'Champagne'
-            [S,~] = seal_Champagne(X, L, ...
-                'PruneThreshold', prm.PruneThreshold, ...
-                'UpdateNoise',    toLog(prm.UpdateNoise), ...
-                'MaxIterations',  prm.MaxIterations, ...
-                'Tolerance',      prm.Tolerance, ...
-                'NoiseCovariance',R, ...
-                'NumOrientations',nO);
-
-        case 'BlockChampagne'
-            [S,~] = seal_BlockChampagne(X, L, C, ...
-                'NeighborOrder',          prm.NeighborOrder, ...
-                'LearnNoise',             toLog(prm.LearnNoise), ...
+            context = struct( ...
+                'Data', X, ...
+                'Leadfield', L, ...
+                'SourceSpaceInfo', C, ...
+                'NoiseCovariance', R, ...
                 'NoiseObservationMatrix', Eye_N, ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'TS_Champagne'
-            [S,~] = seal_TS_Champagne(X, L, C.VertConn,...
-                'NumOrientations', nO);
-
-        case {'SmoothChampagne', 'Smooth-Cham'}
-            [S,~] = seal_SmoothChampagne(X, L, C, ...
-                'KernelWidth',            prm.KernelWidth, ...
-                'KernelPower',            prm.KernelPower, ...
-                'KernelThreshold',        prm.KernelThreshold, ...
-                'TileSize',               prm.TileSize, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'UpdateNoiseCovariance',  toLog(prm.UpdateNoiseCovariance), ...
-                'Verbose',                toLog(prm.Verbose), ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'IRES'
-            [S,~] = seal_IRES(X, L, C, ...
-                'Alpha',                  prm.Alpha, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'MaxADMMIterations',      prm.MaxADMMIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'ADMMTolerance',          prm.ADMMTolerance, ...
-                'ProgressInterval',       prm.ProgressInterval, ...
-                'Rho',                    prm.Rho, ...
-                'WeightEpsilon',          prm.WeightEpsilon, ...
-                'Verbose',                toLog(prm.Verbose), ...
-                'CancelCheck',            cancelCheck, ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'FOCUSS'
-            [S,~] = seal_FOCUSS(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'RegularizationMode',      prm.RegularizationMode, ...
-                'MaxIterations',           prm.MaxIterations, ...
-                'Tolerance',               prm.Tolerance, ...
-                'PruneThreshold',          prm.PruneThreshold, ...
-                'DepthWeighting',          prm.DepthWeighting, ...
-                'WeightMode',              prm.WeightMode, ...
-                'Verbose',                 toLog(prm.Verbose), ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'Lq_ADMM'
-            [S,~] = seal_Lq_ADMM(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'DataFidelity',            prm.DataFidelity, ...
-                'ADMM_Rho',                prm.ADMM_Rho, ...
-                'q_norm',                  prm.q_norm, ...
-                'MaxIterations',           prm.MaxIterations, ...
-                'Tolerance',               prm.Tolerance, ...
-                'NumOrientations',         nO);
-
-            % ---------- Spatio-Temporal ----------
-        case 'STARTS'
-            [S,~] = seal_STARTS(X, L, C, ...
-                'NumTBFs',                prm.NumTBFs, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'UpdateNoiseCovariance',  prm.UpdateNoiseCovariance, ...
-                'NeighborOrder',          prm.NeighborOrder, ...
-                'BlockCorrelation',       prm.BlockCorrelation, ...
-                'PruneGammas',            prm.PruneGammas, ...
-                'PruneAlphas',            prm.PruneAlphas, ...
-                'CwkRegularization',      prm.CwkRegularization, ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'sSTARTS'
-            [S,~] = seal_sSTARTS(X, L, C, ...
-                'NumTBFs',                prm.NumTBFs, ...
-                'LaplacianTau',           prm.LaplacianTau, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'UpdateNoiseCovariance',  prm.UpdateNoiseCovariance, ...
-                'PruneGammas',            prm.PruneGammas, ...
-                'PruneAlphas',            prm.PruneAlphas, ...
-                'CwkRegularization',      prm.CwkRegularization, ...
-                'Verbose',                toLog(prm.Verbose), ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'uSTAR'
-            [S,~] = seal_uSTAR(X, L, C, ...
-                'NumTBFs',        prm.NumTBFs, ...
-                'MaxIterations',  prm.MaxIterations, ...
-                'Tolerance',      prm.Tolerance, ...
-                'RunAlgorithm',   prm.uSTARRunAlgorithm, ...
-                'PriorType',      prm.PriorType, ...
-                'CwkRegularization', prm.CwkRegularization, ...
+                'NumOrientations', nO, ...
+                'SamplingRate', app.srate, ...
+                'DepthWeightExp', app.DepthWeightExp, ...
+                'DepthWeightLimit', 10, ...
                 'MicrostateMaps', app.MicrostateMaps, ...
-                'NumOrientations',nO);
+                'CancelCheck', cancelCheck);
 
-        case 'BESTIES'
-            [S,~] = seal_BESTIES(X, L, C, ...
-                'NumTBFs',                prm.NumTBFs, ...
-                'TemporalBasisMode',      prm.TemporalBasisMode, ...
-                'InitialTau',             prm.InitialTau, ...
-                'LearnTau',               toLog(prm.LearnTau), ...
-                'ComputeFreeEnergy',      toLog(prm.ComputeFreeEnergy), ...
-                'NoiseObservationMatrix', Eye_N, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
+            if strcmpi(algName, 'MNE')
+                requestedSourceCovariance = 'brainstorm_depth';
+                if isfield(prm, 'sourceCovariance') && ...
+                        ~isempty(prm.sourceCovariance)
+                    requestedSourceCovariance = prm.sourceCovariance;
+                elseif isfield(prm, 'SourceCovariance') && ...
+                        ~isempty(prm.SourceCovariance)
+                    requestedSourceCovariance = prm.SourceCovariance;
+                end
+                if (ischar(requestedSourceCovariance) || ...
+                        isstring(requestedSourceCovariance)) && ...
+                        strcmpi(char(string(requestedSourceCovariance)), ...
+                        'brainstorm_depth')
+                    nSources = size(L, 2) / nO;
+                    % seal_MNE 明确使用未白化的自由方向导联场计算
+                    % Brainstorm 深度权重。共享策略层只白化主 Leadfield，
+                    % 因而此处保留原始 DepthLeadfield，避免重复白化。
+                    context.DepthLeadfield = app.getMneDepthLeadfield( ...
+                        size(L, 1), nSources);
+                end
+            end
 
-        case {'STBFSI', 'SI-STBF'}
-            [S,~] = seal_STBFSI(X, L, C, ...
-                'NumTBFs',                prm.NumTBFs, ...
-                'MaxSpatialBases',        prm.MaxSpatialBases, ...
-                'NeighborOrder',          prm.NeighborOrder, ...
-                'DiffusionSigma',         prm.DiffusionSigma, ...
-                'DiffusionOrder',         prm.DiffusionOrder, ...
-                'SeedSelection',          prm.SeedSelection, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'Tolerance',              prm.Tolerance, ...
-                'PruneAlphas',            prm.PruneAlphas, ...
-                'PruneGammas',            prm.PruneGammas, ...
-                'PruneSpatialBases',      toLog(prm.PruneSpatialBases), ...
-                'CovarianceMode',         prm.CovarianceMode, ...
-                'Verbose',                toLog(prm.Verbose), ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'MxNE'
-            [S,~] = seal_MxNE(X, L, ...
-                'Alpha',           prm.Alpha, ...
-                'WeightsMin',      prm.WeightsMin, ...
-                'SolverMaxIter',   prm.SolverMaxIter, ...
-                'SolverTolerance', prm.SolverTolerance, ...
-                'DebiasMaxIter',   prm.DebiasMaxIter, ...
-                'DebiasTolerance', prm.DebiasTolerance, ...
-                'Debias',          toLog(prm.Debias), ...
-                'PCAWhitening',    toLog(prm.PCAWhitening), ...
-                'NoiseCovariance', R, ...
-                'NumOrientations', nO);
-
-        case 'irMxNE'
-            [S,~] = seal_irMxNE(X, L, ...
-                'Alpha',           prm.Alpha, ...
-                'NumIRMXNEIter',   prm.NumIRMXNEIter, ...
-                'WeightsMin',      prm.WeightsMin, ...
-                'SolverMaxIter',   prm.SolverMaxIter, ...
-                'SolverTolerance', prm.SolverTolerance, ...
-                'IRMXNETolerance', prm.IRMXNETolerance, ...
-                'DebiasMaxIter',   prm.DebiasMaxIter, ...
-                'DebiasTolerance', prm.DebiasTolerance, ...
-                'Debias',          toLog(prm.Debias), ...
-                'PCAWhitening',    toLog(prm.PCAWhitening), ...
-                'NoiseCovariance', R, ...
-                'NumOrientations', nO);
-
-        case 'FASTIRES'
-            [S,~] = seal_FASTIRES(X, L, C, ...
-                'Alpha',                  prm.Alpha, ...
-                'NumTBFs',                prm.NumTBFs, ...
-                'Epsilon',                prm.Epsilon, ...
-                'MaxIterations',          prm.MaxIterations, ...
-                'MaxInnerIterationsX',    prm.MaxInnerIterationsX, ...
-                'MaxInnerIterationsY',    prm.MaxInnerIterationsY, ...
-                'MaxInnerIterationsProj', prm.MaxInnerIterationsProj, ...
-                'Tolerance',              prm.Tolerance, ...
-                'NoiseCovariance',        R, ...
-                'NumOrientations',        nO);
-
-        case 'VSSI_Lp'
-            [S,~] = seal_VSSI_Lp(X, L, C, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'P',                       prm.P, ...
-                'Rho',                     prm.Rho, ...
-                'MaxIterations',           prm.MaxIterations, ...
-                'Tolerance',               prm.Tolerance, ...
-                'ProgressInterval',        prm.ProgressInterval, ...
-                'AdaptiveRho',             toLog(prm.AdaptiveRho), ...
-                'NormalizeProblem',        toLog(prm.NormalizeProblem), ...
-                'Verbose',                 toLog(prm.Verbose), ...
-                'CancelCheck',             cancelCheck, ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'VSSI_GGD'
-            [S,~] = seal_VSSI_GGD(X, L, C, ...
-                'SparseWeight',       prm.SparseWeight, ...
-                'P',                  prm.P, ...
-                'MaxOuterIterations', prm.MaxOuterIterations, ...
-                'MaxADMMIterations',  prm.MaxADMMIterations, ...
-                'MaxIRLSIterations',  prm.MaxIRLSIterations, ...
-                'Tolerance',          prm.Tolerance, ...
-                'ADMMTolerance',      prm.ADMMTolerance, ...
-                'ProgressInterval',   prm.ProgressInterval, ...
-                'Rho',                prm.Rho, ...
-                'HutchinsonProbes',   prm.HutchinsonProbes, ...
-                'AdaptiveRho',        toLog(prm.AdaptiveRho), ...
-                'NormalizeProblem',   toLog(prm.NormalizeProblem), ...
-                'Verbose',            toLog(prm.Verbose), ...
-                'CancelCheck',        cancelCheck, ...
-                'NoiseCovariance',    R, ...
-                'NumOrientations',    nO);
-
-        case 'STOUT'
-            [S,~] = seal_STOUT(X, L, ...
-                'ReferenceSpectrum',         prm.ReferenceSpectrum, ...
-                'SamplingRate',              app.srate, ...
-                'ConstraintMode',            prm.ConstraintMode, ...
-                'HybridGamma',               prm.HybridGamma, ...
-                'RegularizationParameter',   prm.RegularizationParameter, ...
-                'NoiseCovariance',           R, ...
-                'NumOrientations',           nO, ...
-                'Verbose',                   toLog(prm.Verbose));
-
-        case 'dMAP'
-            G_adj = C.VertConn;
-            [S,~] = seal_dMAP(X, L, G_adj, ...
-                'lambda_F',        prm.lambda_F, ...
-                'alpha_F',         prm.alpha_F, ...
-                'max_iter',        prm.max_iter, ...
-                'tol',             prm.tol, ...
-                'NoiseCovariance', R, ...
-                'NumOrientations', nO);
-
-        case 'dSPN'
-            initialSourceCov = prm.InitialSourceCovScale * ones(size(L, 2), 1);
-            [S,~] = seal_dSPN(X, L, C.VertConn, ...
-                'NoiseCovariance',  R, ...
-                'InitialSourceCov', initialSourceCov, ...
-                'NumOrientations',  nO, ...
-                'max_iter',         prm.max_iter, ...
-                'tol',              prm.tol, ...
-                'rho',              prm.rho, ...
-                'q_min',            prm.q_min, ...
-                'sigma_min',        prm.sigma_min, ...
-                'riccati_iter',     prm.riccati_iter, ...
-                'riccati_tol',      prm.riccati_tol, ...
-                'InnovationJitter', prm.InnovationJitter, ...
-                'smooth_pass',      toLog(prm.smooth_pass));
-
-        case 'debiased_GroupLasso'
-            [S,~] = seal_debiased_GroupLasso(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'DynamicLambda',           toLog(prm.DynamicLambda), ...
-                'JointEstNum',             prm.JointEstNum, ...
-                'Debias',                  toLog(prm.Debias), ...
-                'MaxIterations',           prm.MaxIterations, ...
-                'Tolerance',               prm.Tolerance, ...
-                'ToleranceNorm',           prm.ToleranceNorm, ...
-                'JointTolerance',          prm.JointTolerance, ...
-                'VaryingRho',              toLog(prm.VaryingRho), ...
-                'ClearNotSelect',          toLog(prm.ClearNotSelect), ...
-                'PrewhitenNoise',          toLog(prm.PrewhitenNoise), ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'SISSY_L21'
-            [S,~] = seal_SISSY_L21(X, L, C, ...
-                'lambda',          prm.lambda, ...
-                'DynamicLambda',   toLog(prm.DynamicLambda), ...
-                'JointEstNum',     prm.JointEstNum, ...
-                'alpha',           prm.alpha, ...
-                'rho',             prm.rho, ...
-                'max_iter',        prm.max_iter, ...
-                'tol',             prm.tol, ...
-                'NoiseCovariance', R, ...
-                'NumOrientations', nO);
-
-        case 'TFMxNE'
-            [S,~] = seal_TFMxNE(X, L, ...
-                'SpatialReg',      prm.SpatialReg, ...
-                'TemporalReg',     prm.TemporalReg, ...
-                'TimeStep',        prm.TimeStep, ...
-                'WindowSize',      prm.WindowSize, ...
-                'MaxIterations',   prm.MaxIterations, ...
-                'Tolerance',       prm.Tolerance, ...
-                'DepthBiasExponent', prm.DepthBiasExponent, ...
-                'DepthBiasLimit',    prm.DepthBiasLimit, ...
-                'LooseOrientationWeight', prm.LooseOrientationWeight, ...
-                'Debias',          toLog(prm.Debias), ...
-                'NoiseCovariance', R, ...
-                'NumOrientations', nO);
-
-        % ---------- Beamformer ----------
-        case 'LCMV'
-            [S,~] = seal_LCMV(X, L, ...
-                'Type',                    prm.Type, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'ScalarBeamformer',        toLog(prm.ScalarBeamformer), ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        case 'MCMV'
-            [S,~] = seal_MCMV(X, L, ...
-                'RegularizationParameter', prm.RegularizationParameter, ...
-                'MaxIterations',           prm.MaxIterations, ...
-                'AutoScaleNoise',          toLog(prm.AutoScaleNoise), ...
-                'Verbose',                 double(toLog(prm.Verbose)), ...
-                'NoiseCovariance',         R, ...
-                'NumOrientations',         nO);
-
-        otherwise
-            warning('算法 "%s" 尚未实现，已跳过。', algName);
-    end
-end
+            [context, overrides, adaptInfo] = ...
+                seal_adaptLegacyAlgorithmInputs( ...
+                algName, context, prm);
+            policy = struct( ...
+                'Profile', 'canonical', ...
+                'TrialMode', 'independent', ...
+                'NoiseStrategy', app.NoiseStrategy);
+            execution = seal_executeAlgorithmWithPolicy( ...
+                algName, context, overrides, policy, ...
+                'UnknownParameterPolicy', 'error');
+            runResult = execution.RunnerResult;
+            runResult.AdaptationInfo = adaptInfo;
+            execution.RunnerResult = runResult;
+            execution.RunResult = runResult;
+            execution.AdaptationInfo = adaptInfo;
+            execution.ExecutionSummary = ...
+                seal_summarizeAlgorithmExecution( ...
+                    runResult, ...
+                    'ProjectionInfo', execution.ProjectionInfo, ...
+                    'AdaptationInfo', adaptInfo);
+        end
     end
 
 
@@ -1921,7 +1384,7 @@ end
         end
 
         % Button pushed function: RunSelectedAlgorithmsButton
-        function RunSelectedAlgorithmsButtonPushed(app, event)
+        function RunSelectedAlgorithmsButtonPushed(app, ~)
             % ========== 1. 准备工作 ==========
             app.SavePath = fullfile(app.sessionNode.path, "Results");
             if ~isfolder(app.SavePath), mkdir(app.SavePath); end
@@ -1945,21 +1408,13 @@ end
             fprintf('单点平均能量: %g\n', avg_power);
             fprintf('[DataScale] 自动缩放已禁用，保持原始数据单位。\n');
 
-            % ========== 2. 白化与常用引用 ==========
-   
-            L_raw   = app.protocolNode.leadfieldNode.data;
+            % ========== 2. 原始输入与常用引用 ==========
+            % 数据和导联场保持原始传感器坐标；共享执行策略负责白化。
+            L_raw = app.protocolNode.leadfieldNode.data;
+            R_raw = app.resolveNoiseCovariance(nCh);
 
-            % --- 应用白化策略 ---
-            [W, R, whInfo] = app.computeWhitener(X_all, app.NoiseStrategy);
-
-            L = W * L_raw;
-        
-            fprintf('[Whitening] strategy=%s  baselineSamples=%d  cond(Cov_n)=%.3g\n', ...
-                whInfo.strategy, whInfo.baselineSamples, whInfo.condNumber);
-
-  
             % 维度校验
-            nColL   = size(app.protocolNode.leadfieldNode.data, 2);
+            nColL   = size(L_raw, 2);
             nPhysSrc= size(app.protocolNode.cortexNode.data.Vertices, 1);
             nd = nColL / nPhysSrc;
             if nd ~= 1 && nd ~= 3
@@ -1967,15 +1422,10 @@ end
             end
             app.NumOrientations = nd;
 
-            % ========== 2. 常用引用（减少后面代码长度）==========
-           
+            % 常用引用
             C       = app.protocolNode.cortexNode.data;  
             Eye_N   =  eye(nCh);      % NoiseObservationMatrix
             nO      = app.NumOrientations;
-            toLog = @(s) (islogical(s) && isscalar(s) && s) || ...
-                (isnumeric(s) && isscalar(s) && s ~= 0) || ...
-                ((ischar(s) || isstring(s)) && strcmpi(char(string(s)), 'true'));
-
             NodeDatas = app.getOnlyLeafNodes();
             if isempty(NodeDatas)
                 uialert(app.UIFigure,'请先勾选至少一个算法。','未选择算法');
@@ -1998,7 +1448,6 @@ end
             end
             % ========== 3. 进度条 ==========
             totalAlgs = numel(NodeDatas);
-            totalSteps = totalAlgs * nTrials;
             hWait = uiprogressdlg(app.UIFigure, ...
                 'Title','正在运行源分析...','Message','准备中...','Cancelable','on');
 
@@ -2024,60 +1473,132 @@ end
                     datestr(now,'yyyymmdd_HHMMSS'), ...
                     char(java.util.UUID.randomUUID.toString));
 
-                for t = 1:nTrials
-                    if ~isvalid(hWait) || hWait.CancelRequested || cancelled, break; end
+                hWait.Value = (i - 1) / totalAlgs;
+                if isEpoched
+                    hWait.Message = sprintf( ...
+                        '正在运行 %s 的 %d 个 trial（算法 %d/%d）...', ...
+                        algName, nTrials, i, totalAlgs);
+                else
+                    hWait.Message = sprintf( ...
+                        '正在运行 %s（算法 %d/%d）...', ...
+                        algName, i, totalAlgs);
+                end
 
-                    stepIdx = (i-1)*nTrials + t;
-                    hWait.Value = (stepIdx-1)/totalSteps;
-                    if isEpoched
-                        hWait.Message = sprintf('%s  trial %d/%d  (算法 %d/%d)', ...
-                            algName, t, nTrials, i, totalAlgs);
-                    else
-                        hWait.Message = sprintf('正在运行 %s (%d/%d)...', algName, i, totalAlgs);
-                    end
-
-                    % 取当前 trial 的数据并白化
-                    if isEpoched
-                        X_t = W * app.Data(:, :, t);
-                    else
-                        X_t = W * app.Data;
-                    end
-
-                    % 跑算法
-                    try
-                        S = app.runOneAlgorithm(algName, X_t, L, C, R, Eye_N, nO, prm, toLog, ...
-                            @() ~isvalid(hWait) || hWait.CancelRequested);
-                    catch ME
-                        if strcmp(ME.identifier, 'SEAL:Cancelled')
-                            cancelled = true;
+                % 每个算法只进入共享策略层一次；独立 trial 调用由 runner 管理。
+                try
+                    execution = app.runOneAlgorithm( ...
+                        algName, app.Data, L_raw, C, R_raw, ...
+                        Eye_N, nO, prm, ...
+                        @() ~isvalid(hWait) || hWait.CancelRequested);
+                catch ME
+                    if strcmp(ME.identifier, ...
+                            'SEAL:AlgorithmRunner:Cancelled')
+                        cancelled = true;
+                        if isvalid(hWait)
                             hWait.Message = '正在取消当前求解...';
-                            break;
                         end
-                        warning('算法 %s (trial %d) 运行失败: %s', algName, t, ME.message);
-                        failed{end+1} = sprintf('%s trial%d: %s', algName, t, ME.message); %#ok<AGROW>
-                        continue;
+                        break;
+                    end
+                    warning('算法 %s 运行失败（%d 个 trial）: %s', ...
+                        algName, nTrials, ME.message);
+                    failed{end+1} = sprintf( ...
+                        '%s（全部 %d 个 trial）: %s', ...
+                        algName, nTrials, ME.message); %#ok<AGROW>
+                    continue;
+                end
+
+                sourceEstimate = execution.SourceEstimate;
+                if isempty(sourceEstimate)
+                    failed{end+1} = sprintf( ...
+                        '%s（全部 %d 个 trial）: 未实现或返回空', ...
+                        algName, nTrials); %#ok<AGROW>
+                    continue;
+                end
+                if isEpoched && size(sourceEstimate, 3) ~= nTrials
+                    warning('算法 %s 返回 %d 个 trial，预期为 %d。', ...
+                        algName, size(sourceEstimate, 3), nTrials);
+                    failed{end+1} = sprintf( ...
+                        '%s: 返回 trial 数不匹配（%d/%d）', ...
+                        algName, size(sourceEstimate, 3), nTrials); %#ok<AGROW>
+                    continue;
+                end
+
+                whInfo = execution.WhiteningInfo;
+                fprintf(['[Whitening] algorithm=%s  strategy=%s  ' ...
+                    'baselineSamples=%d  cond(Cov_n)=%.3g\n'], ...
+                    algName, whInfo.strategy, ...
+                    whInfo.baselineSamples, whInfo.condNumber);
+
+                % runner 返回三维结果，但项目结构继续每个 trial 单独保存。
+                for t = 1:nTrials
+                    if ~isvalid(hWait) || hWait.CancelRequested
+                        cancelled = true;
+                        break;
+                    end
+                    hWait.Value = ((i - 1) + t / nTrials) / totalAlgs;
+                    if isEpoched
+                        hWait.Message = sprintf( ...
+                            '正在保存 %s trial %d/%d（算法 %d/%d）...', ...
+                            algName, t, nTrials, i, totalAlgs);
+                        result = sourceEstimate(:, :, t);
+                        rawTrial = execution.RawSource(:, :, t);
+                    else
+                        hWait.Message = sprintf( ...
+                            '正在保存 %s（算法 %d/%d）...', ...
+                            algName, i, totalAlgs);
+                        result = sourceEstimate;
+                        rawTrial = execution.RawSource;
                     end
 
-                    if isempty(S)
-                        failed{end+1} = sprintf('%s trial%d: 未实现或返回空', algName, t); %#ok<AGROW>
-                        continue;
-                    end
-
-                    % 后处理 + 保存（每个 trial 一个文件、一个 ResultNode）
-                    result = app.postProcess(S, nO);   % nSrc x nT
-                    
                     try
+                        projectionInfo = execution.ProjectionInfo;
+                        projectionInfo.FullInputSize = ...
+                            projectionInfo.InputSize;
+                        projectionInfo.FullOutputSize = ...
+                            projectionInfo.OutputSize;
+                        projectionInfo.InputSize = size(rawTrial);
+                        projectionInfo.OutputSize = size(result);
+                        projectionInfo.TrialIndex = t;
+                        projectionInfo.TrialCount = nTrials;
+
+                        runnerInfo = execution.ExecutionSummary;
+                        runnerInfo.EntryPoint = 'GUI';
+                        runnerInfo.OuterTrialIndex = t;
+                        runnerInfo.OuterTrialCount = nTrials;
+                        runnerInfo.BatchID = batchID;
+                        runnerInfo.RawSourceSize = size(rawTrial);
+                        runnerInfo.ProjectionInfo = projectionInfo;
+                        runnerInfo.SavedSourceSize = size(result);
+
                         prmToSave = prm;
+                        prmToSave.ResolvedParameters = ...
+                            execution.ResolvedParameters;
+                        prmToSave.OutputMetadata = ...
+                            execution.OutputMetadata;
+                        prmToSave.ProjectionInfo = projectionInfo;
+                        prmToSave.ExecutionPolicy = ...
+                            execution.ExecutionPolicy;
+                        prmToSave.ExecutionPolicyReport = ...
+                            execution.ExecutionPolicyReport;
                         prmToSave.NoiseWhitening = whInfo;
+                        prmToSave.ExecutionSummary = runnerInfo;
+                        prmToSave.RunnerInfo = runnerInfo;
                         if isEpoched
-                            app.saveOneResult(algName, result, prmToSave, savePath, t, nTrials, batchID);
+                            app.saveOneResult( ...
+                                algName, result, prmToSave, savePath, ...
+                                t, nTrials, batchID);
                         else
-                            app.saveOneResult(algName, result, prmToSave, savePath, [], [], '');
+                            app.saveOneResult( ...
+                                algName, result, prmToSave, savePath, ...
+                                [], [], '');
                         end
                         succeeded = succeeded + 1;
                     catch ME
-                        warning('保存失败 %s trial %d: %s', algName, t, ME.message);
-                        failed{end+1} = sprintf('%s trial%d (保存): %s', algName, t, ME.message); %#ok<AGROW>
+                        warning('保存失败 %s trial %d: %s', ...
+                            algName, t, ME.message);
+                        failed{end+1} = sprintf( ...
+                            '%s trial%d（保存）: %s', ...
+                            algName, t, ME.message); %#ok<AGROW>
                     end
                 end
                 if cancelled
@@ -2141,256 +1662,75 @@ end
         % Create UIFigure and components
         function createComponents(app)
 
+            % Match the current SEAL_Simulation width while preserving this
+            % selector window's original 398:300 aspect ratio.
+            layoutScale = 558 / 490;
+
             % Create UIFigure and hide until all components are created
             app.UIFigure = uifigure('Visible', 'off');
             app.UIFigure.AutoResizeChildren = 'off';
-            app.UIFigure.Position = [100 100 398 300];
+            app.UIFigure.Position = [100 100 398 * layoutScale 300 * layoutScale];
+            app.UIFigure.Resize = 'off';
             app.UIFigure.Name = 'MATLAB App';
 
-            % Create GridLayout
-            app.GridLayout = uigridlayout(app.UIFigure);
-            app.GridLayout.RowHeight = {'1x'};
-
             % Create AlgorithmsPanel
-            app.AlgorithmsPanel = uipanel(app.GridLayout);
+            app.AlgorithmsPanel = uipanel(app.UIFigure);
             app.AlgorithmsPanel.AutoResizeChildren = 'off';
             app.AlgorithmsPanel.Title = 'Algorithms';
-            app.AlgorithmsPanel.Layout.Row = 1;
-            app.AlgorithmsPanel.Layout.Column = 1;
             app.AlgorithmsPanel.FontWeight = 'bold';
+            app.AlgorithmsPanel.FontSize = 12 * layoutScale;
+            app.AlgorithmsPanel.Position = layoutScale .* [8 8 183 284];
 
             % Create AlgorithmsTree
             app.AlgorithmsTree = uitree(app.AlgorithmsPanel, 'checkbox');
-            app.AlgorithmsTree.Position = [6 1 173 253];
-
-            % Create MinimumL2_NormNode
-            app.MinimumL2_NormNode = uitreenode(app.AlgorithmsTree);
-            app.MinimumL2_NormNode.Text = 'Minimum L2_Norm';
-
-            % Create MNENode
-            app.MNENode = uitreenode(app.MinimumL2_NormNode);
-            app.MNENode.NodeData = 'MNE';
-            app.MNENode.Text = 'MNE';
-
-            % Create LOGURANode
-            app.LOGURANode = uitreenode(app.MinimumL2_NormNode);
-            app.LOGURANode.NodeData = 'LOGURA';
-            app.LOGURANode.Text = 'LOGURA';
-
-            % Create dSPMNode
-            app.dSPMNode = uitreenode(app.MinimumL2_NormNode);
-            app.dSPMNode.NodeData = 'dSPM';
-            app.dSPMNode.Text = 'dSPM';
-
-            % Create sLORETANode
-            app.sLORETANode = uitreenode(app.MinimumL2_NormNode);
-            app.sLORETANode.NodeData = 'sLORETA';
-            app.sLORETANode.Text = 'sLORETA';
-
-            % Create eLORETANode
-            app.eLORETANode = uitreenode(app.MinimumL2_NormNode);
-            app.eLORETANode.NodeData = 'eLORETA';
-            app.eLORETANode.Text = 'eLORETA';
-
-            % Create LORETANode
-            app.LORETANode = uitreenode(app.MinimumL2_NormNode);
-            app.LORETANode.NodeData = 'LORETA';
-            app.LORETANode.Text = 'LORETA';
-
-            % Create LAURANode
-            app.LAURANode = uitreenode(app.MinimumL2_NormNode);
-            app.LAURANode.NodeData = 'LAURA';
-            app.LAURANode.Text = 'LAURA';
-
-            % Create BeamformerNode
-            app.BeamformerNode = uitreenode(app.AlgorithmsTree);
-            app.BeamformerNode.Text = 'Beamformer';
-
-            % Create LCMVNode
-            app.LCMVNode = uitreenode(app.BeamformerNode);
-            app.LCMVNode.NodeData = 'LCMV';
-            app.LCMVNode.Text = 'LCMV';
-
-            % Create MCMVNode
-            app.MCMVNode = uitreenode(app.BeamformerNode);
-            app.MCMVNode.NodeData = 'MCMV';
-            app.MCMVNode.Text = 'MCMV';
-
-            % Create SparsemodelNode
-            app.SparsemodelNode = uitreenode(app.AlgorithmsTree);
-            app.SparsemodelNode.Text = 'Sparse model';
-
-            % Create Lq_ADMMNode
-            app.Lq_ADMMNode = uitreenode(app.SparsemodelNode);
-            app.Lq_ADMMNode.NodeData = 'Lq_ADMM';
-            app.Lq_ADMMNode.Text = 'Lq_ADMM';
-
-            % Create ChampagneNode
-            app.ChampagneNode = uitreenode(app.SparsemodelNode);
-            app.ChampagneNode.NodeData = 'Champagne';
-            app.ChampagneNode.Text = 'Champagne';
-
-            % Create BlkChamNode
-            app.BlkChamNode = uitreenode(app.SparsemodelNode);
-            app.BlkChamNode.NodeData = 'BlockChampagne';
-            app.BlkChamNode.Text = 'Blk-Cham';
-
-            % Create TSChamNode
-            app.TSChamNode = uitreenode(app.SparsemodelNode);
-            app.TSChamNode.NodeData = 'TS_Champagne';
-            app.TSChamNode.Text = 'TS-Cham';
-
-            % Create SmoothChamNode
-            app.SmoothChamNode = uitreenode(app.SparsemodelNode);
-            app.SmoothChamNode.NodeData = 'SmoothChampagne';
-            app.SmoothChamNode.Text = 'Smooth-Cham';
-
-            % Create IRESNode
-            app.IRESNode = uitreenode(app.SparsemodelNode);
-            app.IRESNode.NodeData = 'IRES';
-            app.IRESNode.Text = 'IRES';
-
-            % Create FOCUSSNode
-            app.FOCUSSNode = uitreenode(app.SparsemodelNode);
-            app.FOCUSSNode.NodeData = 'FOCUSS';
-            app.FOCUSSNode.Text = 'FOCUSS';
-
-            % Create SpatioTemporalNode
-            app.SpatioTemporalNode = uitreenode(app.AlgorithmsTree);
-            app.SpatioTemporalNode.Text = 'SpatioTemporal';
-
-            % Create MxNENode
-            app.MxNENode = uitreenode(app.SpatioTemporalNode);
-            app.MxNENode.NodeData = 'MxNE';
-            app.MxNENode.Text = 'MxNE';
-
-            % Create irMxNENode
-            app.irMxNENode = uitreenode(app.SpatioTemporalNode);
-            app.irMxNENode.NodeData = 'irMxNE';
-            app.irMxNENode.Text = 'irMxNE';
-
-            % Create SISSY_L21Node
-            app.SISSY_L21Node = uitreenode(app.SpatioTemporalNode);
-            app.SISSY_L21Node.NodeData = 'SISSY_L21';
-            app.SISSY_L21Node.Text = 'SISSY_L21';
-
-            % Create VSSI_LpNode
-            app.VSSI_LpNode = uitreenode(app.SpatioTemporalNode);
-            app.VSSI_LpNode.NodeData = 'VSSI_Lp';
-            app.VSSI_LpNode.Text = 'VSSI_Lp';
-
-            % Create TFMxNENode
-            app.TFMxNENode = uitreenode(app.SpatioTemporalNode);
-            app.TFMxNENode.NodeData = 'TFMxNE';
-            app.TFMxNENode.Text = 'TFMxNE';
-
-            % Create DebiasedGroupLassoNode
-            app.DebiasedGroupLassoNode = uitreenode(app.SpatioTemporalNode);
-            app.DebiasedGroupLassoNode.NodeData = 'debiased_GroupLasso';
-            app.DebiasedGroupLassoNode.Text = 'DeESI';
-
-            % Create dSPNNode
-            app.dSPNNode = uitreenode(app.SpatioTemporalNode);
-            app.dSPNNode.NodeData = 'dSPN';
-            app.dSPNNode.Text = 'dSPN';
-
-            % Create FastIRESNode
-            app.FastIRESNode = uitreenode(app.SpatioTemporalNode);
-            app.FastIRESNode.NodeData = 'FASTIRES';
-            app.FastIRESNode.Text = 'FASTIRES';
-
-            % Create STOUTNode
-            app.STOUTNode = uitreenode(app.SpatioTemporalNode);
-            app.STOUTNode.NodeData = 'STOUT';
-            app.STOUTNode.Text = 'STOUT';
-
-            % Create dMAPNode
-            app.dMAPNode = uitreenode(app.SpatioTemporalNode);
-            app.dMAPNode.NodeData = 'dMAP';
-            app.dMAPNode.Text = 'dMAP';
-
-            % Create BESTIESNode
-            app.BESTIESNode = uitreenode(app.SpatioTemporalNode);
-            app.BESTIESNode.NodeData = 'BESTIES';
-            app.BESTIESNode.Text = 'BESTIES';
-
-            % Create SISTBFNode
-            app.SISTBFNode = uitreenode(app.SpatioTemporalNode);
-            app.SISTBFNode.NodeData = 'STBFSI';
-            app.SISTBFNode.Text = 'SI-STBF';
-
-            % Create uSTARNode
-            app.uSTARNode = uitreenode(app.SpatioTemporalNode);
-            app.uSTARNode.NodeData = 'uSTAR';
-            app.uSTARNode.Text = 'uSTAR';
-
-            % Create STARTSNode
-            app.STARTSNode = uitreenode(app.SpatioTemporalNode);
-            app.STARTSNode.NodeData = 'STARTS';
-            app.STARTSNode.Text = 'STARTS';
-
-            % Create sSTARTSNode
-            app.sSTARTSNode = uitreenode(app.SpatioTemporalNode);
-            app.sSTARTSNode.NodeData = 'sSTARTS';
-            app.sSTARTSNode.Text = 'sSTARTS';
-
-            % Create VSSI_GGDNode
-            app.VSSI_GGDNode = uitreenode(app.SpatioTemporalNode);
-            app.VSSI_GGDNode.NodeData = 'VSSI_GGD';
-            app.VSSI_GGDNode.Text = 'VSSI_GGD';
+            app.AlgorithmsTree.FontSize = 12 * layoutScale;
+            app.AlgorithmsTree.Position = layoutScale .* [6 1 173 253];
+            app.populateAlgorithmsTreeFromCatalog();
 
             % Assign Checked Nodes
             app.AlgorithmsTree.CheckedNodesChangedFcn = createCallbackFcn(app, @AlgorithmsTreeCheckedNodesChanged, true);
 
             % Create GeneralSettingsPanel
-            app.GeneralSettingsPanel = uipanel(app.GridLayout);
+            app.GeneralSettingsPanel = uipanel(app.UIFigure);
             app.GeneralSettingsPanel.AutoResizeChildren = 'off';
             app.GeneralSettingsPanel.Title = 'General Settings';
-            app.GeneralSettingsPanel.Layout.Row = 1;
-            app.GeneralSettingsPanel.Layout.Column = 2;
             app.GeneralSettingsPanel.FontWeight = 'bold';
+            app.GeneralSettingsPanel.FontSize = 12 * layoutScale;
+            app.GeneralSettingsPanel.Position = layoutScale .* [207 8 183 284];
 
             % Create DepthWeightingEditFieldLabel
             app.DepthWeightingEditFieldLabel = uilabel(app.GeneralSettingsPanel);
-            app.DepthWeightingEditFieldLabel.FontSize = 10;
-            app.DepthWeightingEditFieldLabel.Position = [10 225 94 22];
+            app.DepthWeightingEditFieldLabel.FontSize = 10 * layoutScale;
+            app.DepthWeightingEditFieldLabel.Position = layoutScale .* [10 225 94 22];
             app.DepthWeightingEditFieldLabel.Text = 'Depth Weighting';
 
             % Create DepthWeightingEditField
             app.DepthWeightingEditField = uieditfield(app.GeneralSettingsPanel, 'numeric');
             app.DepthWeightingEditField.ValueChangedFcn = createCallbackFcn(app, @DepthWeightingEditFieldValueChanged, true);
-            app.DepthWeightingEditField.Position = [110 225 57 22];
+            app.DepthWeightingEditField.FontSize = 12 * layoutScale;
+            app.DepthWeightingEditField.Position = layoutScale .* [110 225 57 22];
             app.DepthWeightingEditField.Value = 0.5;
 
             % Create RunSelectedAlgorithmsButton
             app.RunSelectedAlgorithmsButton = uibutton(app.GeneralSettingsPanel, 'push');
             app.RunSelectedAlgorithmsButton.ButtonPushedFcn = createCallbackFcn(app, @RunSelectedAlgorithmsButtonPushed, true);
-            app.RunSelectedAlgorithmsButton.Position = [9 111 158 29];
+            app.RunSelectedAlgorithmsButton.FontSize = 12 * layoutScale;
+            app.RunSelectedAlgorithmsButton.Position = layoutScale .* [9 111 158 29];
             app.RunSelectedAlgorithmsButton.Text = 'Run Selected Algorithms';
 
             % Create NoiseWhiteningDropDown_2Label
             app.NoiseWhiteningDropDown_2Label = uilabel(app.GeneralSettingsPanel);
-            app.NoiseWhiteningDropDown_2Label.FontSize = 10;
-            app.NoiseWhiteningDropDown_2Label.Position = [9 196 93 22];
+            app.NoiseWhiteningDropDown_2Label.FontSize = 10 * layoutScale;
+            app.NoiseWhiteningDropDown_2Label.Position = layoutScale .* [9 196 93 22];
             app.NoiseWhiteningDropDown_2Label.Text = 'Noise Whitening';
 
             % Create NoiseWhiteningDropDown
             app.NoiseWhiteningDropDown = uidropdown(app.GeneralSettingsPanel);
             app.NoiseWhiteningDropDown.Items = {'brainstorm', 'identity', 'Precomputed', 'data_cov', 'baseline', 'pass_through'};
             app.NoiseWhiteningDropDown.ValueChangedFcn = createCallbackFcn(app, @NoiseWhiteningDropDownValueChanged, true);
-            app.NoiseWhiteningDropDown.FontSize = 10;
-            app.NoiseWhiteningDropDown.Position = [107 196 60 22];
+            app.NoiseWhiteningDropDown.FontSize = 10 * layoutScale;
+            app.NoiseWhiteningDropDown.Position = layoutScale .* [107 196 60 22];
             app.NoiseWhiteningDropDown.Value = 'brainstorm';
-
-            % Create SelectPriorButton
-            app.SelectPriorButton = uibutton(app.UIFigure, 'push');
-            app.SelectPriorButton.Position = [460 150 78 22];
-            app.SelectPriorButton.Text = 'Select Prior';
-
-            % Create LoadPriorButton
-            app.LoadPriorButton = uibutton(app.UIFigure, 'push');
-            app.LoadPriorButton.Position = [462 109 76 22];
-            app.LoadPriorButton.Text = 'Load Prior';
 
             % Create ContextMenu
             app.ContextMenu = uicontextmenu(app.UIFigure);
