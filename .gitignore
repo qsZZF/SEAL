@@ -2,3 +2,7 @@
 brainstorm3/
 resources/
 *.asv
+# Keep generated Monte Carlo runs and benchmark caches local.
+/SEAL_MonteCarlo/results/
+/Algorithms/benchmarks/*/cases.mat
+/Algorithms/benchmarks/*/case_manifest.csv

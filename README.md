@@ -5,6 +5,15 @@
 
 SEAL 是一个用于 EEG 源成像分析的 MATLAB 平台，提供完整的数据管理、预处理、源成像算法和可视化功能。
 
+## 模拟与复现
+
+[Monte Carlo 使用说明](SEAL_MonteCarlo/README.md) 提供球模型和 BEM 的生成、算法比较与指标复核。从仓库根目录运行以下 MATLAB 示例。
+
+```matlab
+addpath('SEAL_MonteCarlo')
+[results, check] = example_monte_carlo();
+```
+
 ## 主要特性
 
 - **节点系统**: 采用树形节点系统管理所有数据，所有节点继承自 `BaseNode` 抽象基类

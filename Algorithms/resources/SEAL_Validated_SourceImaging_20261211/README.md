@@ -2,6 +2,8 @@
 
 本目录提供按类别存放的 MATLAB 源码。保留各算法的目录层级，以及私有函数和共享依赖。
 
+[Monte Carlo 模拟与复现](../../../SEAL_MonteCarlo/README.md) 提供球模型和 BEM 生成脚本、参数预设与批量评估示例。从仓库根目录运行 `addpath('SEAL_MonteCarlo'); example_monte_carlo();` 可检查一轮完整的生成、求解和复现。
+
 从仓库根目录启动 MATLAB 后，可运行以下命令加入这份快照。
 
     snapshot = fullfile(pwd, 'Algorithms', 'resources', 'SEAL_Validated_SourceImaging_20261211');
