@@ -238,16 +238,14 @@ function [S,history] = runCore(X,L,opts)
         end
         dropped = nnz(alive & ~proposed);
 
-        [trial,trialFit,lambda] = weightedUpdate(X,L,g.*proposed,opts,fixedLambda);
-        trialEnergy = groupedEnergy(trial,nd,nLocations,nTimes);
+        [trial,trialFit,lambda,trialEnergy] = weightedUpdate(X,L,g.*proposed,opts,fixedLambda);
         trialPrior = sourcePenalty(trialEnergy,opts);
         [before,after,accepted] = compareObjectives(fit,prior,trialFit,trialPrior,lambda);
         if dropped>0 && ~accepted
             % The previous iterate is feasible only on the retained support.
             % Retry there with its original MM weights.
             history.prune_rejected(k) = true;
-            [trial,trialFit,lambda] = weightedUpdate(X,L,g.*alive,opts,fixedLambda);
-            trialEnergy = groupedEnergy(trial,nd,nLocations,nTimes);
+            [trial,trialFit,lambda,trialEnergy] = weightedUpdate(X,L,g.*alive,opts,fixedLambda);
             trialPrior = sourcePenalty(trialEnergy,opts);
             [before,after,accepted] = compareObjectives(fit,prior,trialFit,trialPrior,lambda);
             proposed = alive;
@@ -304,7 +302,7 @@ function [before,after,accepted] = compareObjectives(fit,prior,trialFit,trialPri
     end
 end
 
-function [S,fit,lambda] = weightedUpdate(X,L,locationWeights,opts,fixedLambda)
+function [S,fit,lambda,energy] = weightedUpdate(X,L,locationWeights,opts,fixedLambda)
     weights = repelem(locationWeights,opts.NumOrientations);
     active = weights>0;
     L_active = L(:,active);
@@ -322,8 +320,13 @@ function [S,fit,lambda] = weightedUpdate(X,L,locationWeights,opts,fixedLambda)
         alpha = sensorSolve(K,lambda,X);
     end
     S = zeros(size(L,2),size(X,2));
-    S(active,:) = LG'*alpha;
-    fit = norm(X-L_active*S(active,:),'fro')^2;
+    activeSource = LG'*alpha;
+    S(active,:) = activeSource;
+    fit = norm(X-L_active*activeSource,'fro')^2;
+    activeLocations = locationWeights>0;
+    energy = zeros(size(locationWeights));
+    energy(activeLocations) = groupedEnergy(activeSource,opts.NumOrientations, ...
+        nnz(activeLocations),size(X,2));
 end
 
 function K = symmetricGram(A,B)

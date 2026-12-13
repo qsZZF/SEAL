@@ -1,4 +1,4 @@
-function [source,meta]=seal_tfmxne_bcd(data,gain,space,temporal,ratio,percent,opts)
+function [source,meta]=seal_tfmxne_bcd(data,gain,space,temporal,ratio,percent,opts,stout)
 % Adapted from MNE-Python1.6.0 mxne_optim.py (BSD-3-Clause).
 % Upstream authors: Alexandre Gramfort, Daniel Strohmeier, Mathurin Massias.
 % Copyright © 2011-2022, authors of MNE-Python
@@ -27,11 +27,17 @@ function [source,meta]=seal_tfmxne_bcd(data,gain,space,temporal,ratio,percent,op
 % SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 % MNE1.6 BCD structure; finite active-set cap and valid empty-set handling.
 % Interior frequencies occur twice in one-sided norms and synthesis adjoint.
+if nargin < 8, stout = false; end
 [~,times]=size(data);sources=size(gain,2);nd=double(opts.NumOrientations);positions=sources/nd;
-[op,frequencyWeight]=analysisOperator(times,opts.WindowSize,opts.TimeStep);
-phi=@(x)x*op;synthesis=@(z)real((z.*frequencyWeight)*op');
+windowSize=double(opts.WindowSize);step=double(opts.TimeStep);
+if stout && times*ceil(times/step)*(windowSize/2+1)>2e6
+    [phi,synthesis,frequencyWeight]=frameOperators(times,windowSize,step);
+else
+    [op,frequencyWeight]=analysisOperator(times,windowSize,step);
+    phi=@(x)x*op;synthesis=@(z)real((z.*frequencyWeight)*op');
+end
 energy=sum(data(:).^2);threshold=opts.Tolerance*energy;
-maximum=dualNorm(gain,data,phi,frequencyWeight,ratio,nd);
+maximum=dualNorm(gain,data,phi,frequencyWeight,ratio,nd,stout);
 if percent
     scale=.01*maximum;
 else
@@ -107,7 +113,10 @@ meta.DualityGap=gap;meta.ObjectiveHistory=objective;meta.GapHistory=gaps;
                 previous=synthesis(z{jj});residual=residual+block*previous;candidate=candidate+previous;
             end
             active(jj)=false;
-            if norm(candidate,'fro')<=space/lc,z{jj}=[];continue;end
+            % A stored coefficient can have energy outside the analysis range.
+            if (~stout || ~wasActive) && norm(candidate,'fro')<=space/lc
+                z{jj}=[];continue
+            end
             proposal=phi(gradient);if wasActive,proposal=proposal+z{jj};end
             columnNorm=sqrt(sum(abs(proposal).^2,1));
             proposal=proposal.*max(1-(temporal/lc)./max(columnNorm,realmin),0);
@@ -128,17 +137,34 @@ meta.DualityGap=gap;meta.ObjectiveHistory=objective;meta.GapHistory=gaps;
         residual=data-fitted;residualEnergy=sum(residual(:).^2);
         primal=.5*residualEnergy+space*spatialPenalty+temporal*timePenalty;
         columns=reshape((candidates-1)*nd+(1:nd)',1,[]);
-        dual=dualNorm(gain(:,columns),residual,phi,frequencyWeight,ratio,nd);
+        dual=dualNorm(gain(:,columns),residual,phi,frequencyWeight,ratio,nd,stout);
         factor=min(1,(space+temporal)/max(dual,realmin));
         best=max(best,(factor-.5*factor^2)*residualEnergy+factor*sum(sum(residual.*fitted)));
         gapValue=max(0,primal-best);
     end
 end
 
-function value=dualNorm(gain,residual,phi,weights,ratio,nd)
+function value=dualNorm(gain,residual,phi,weights,ratio,nd,stout)
 if isempty(gain),value=0;return;end
-coefficients=abs(phi(gain'*residual));
-groups=sqrt(reshape(sum(reshape(coefficients.^2,nd,[]),1),size(gain,2)/nd,[]));
+if stout && (size(gain,2)>size(gain,1) || size(gain,2)*numel(weights)>2e6)
+    % Analysis acts along time, so it commutes with sensor-to-source projection.
+    sensorCoefficients=phi(residual);
+    groupsPerBatch=max(1,floor(5e5/(nd*numel(weights))));
+    positions=size(gain,2)/nd;
+    value=0;
+    for start=1:groupsPerBatch:positions
+        last=min(start+groupsPerBatch-1,positions);
+        columns=(start-1)*nd+1:last*nd;
+        coefficients=gain(:,columns)'*sensorCoefficients;
+        value=max(value,coefficientDualNorm(coefficients,weights,ratio,nd));
+    end
+else
+    value=coefficientDualNorm(phi(gain'*residual),weights,ratio,nd);
+end
+end
+
+function value=coefficientDualNorm(coefficients,weights,ratio,nd)
+groups=sqrt(reshape(sum(reshape(abs(coefficients).^2,nd,[]),1),size(coefficients,1)/nd,[]));
 value=0;
 for j=1:size(groups,1)
     y=groups(j,:);largest=max(y);
@@ -185,4 +211,43 @@ for k=1:steps
     operator(:,k:steps:end)=transformed(:,1:frequencies);
 end
 weights=2*ones(1,steps*frequencies);weights(1:steps)=1;weights(end-steps+1:end)=1;
+end
+
+function [analysis,synthesis,weights]=frameOperators(times,windowSize,step)
+% Matrix-free form of the same Parseval frame used by analysisOperator.
+steps=ceil(times/step);
+frequencies=windowSize/2+1;
+indices=(1:windowSize)'+step*(0:steps-1);
+extent=indices(end);
+window=sin((.5:windowSize-.5)'*pi/windowSize);
+overlap=accumarray(indices(:),repmat(window.^2,steps,1),[extent 1]);
+tapers=window./sqrt(windowSize*overlap(indices));
+samples=(windowSize-step)/2+(1:times);
+weights=2*ones(1,steps*frequencies);
+weights(1:steps)=1;
+weights(end-steps+1:end)=1;
+analysis=@analyze;
+synthesis=@synthesize;
+
+    function coefficients=analyze(values)
+        padded=zeros(size(values,1),extent);
+        padded(:,samples)=values;
+        coefficients=complex(zeros(size(values,1),steps*frequencies));
+        for k=1:steps
+            bins=fft(padded(:,indices(:,k)).*tapers(:,k)',[],2);
+            coefficients(:,k:steps:end)=bins(:,1:frequencies);
+        end
+    end
+
+    function values=synthesize(coefficients)
+        padded=zeros(size(coefficients,1),extent);
+        for k=1:steps
+            positive=coefficients(:,k:steps:end);
+            both=[positive conj(positive(:,frequencies-1:-1:2))];
+            frame=windowSize*real(ifft(both,[],2)).*tapers(:,k)';
+            idx=indices(:,k);
+            padded(:,idx)=padded(:,idx)+frame;
+        end
+        values=padded(:,samples);
+    end
 end
